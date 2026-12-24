@@ -1,0 +1,651 @@
+openapi: 3.1.0
+info:
+  title: Bakery Dynamic Pricing & HITL Agent API
+  version: 1.0.0
+  description: |
+    API backend (Laravel for Go + MariaDB) untuk sistem AI Agent dynamic pricing bakery,
+    Human-in-the-Loop (HITL) approval queue, simulasi POS live, rollback otomatis, dan audit log immutable.
+servers:
+  - url: http://127.0.0.1:8000
+    description: Local development server (`laravel serve`)
+
+tags:
+  - name: System
+  - name: Agent Tools
+    description: Tool read-only & simulasi deterministik untuk AI Agent
+  - name: Plans (HITL)
+    description: Antrean persetujuan manager (stage, approve, modify, reject)
+  - name: POS
+    description: Simulasi katalog & transaksi POS live
+  - name: Demo
+    description: Kontrol skenario & rollback manual saat demo
+  - name: Audit Logs
+    description: Jejak audit log immutable (append-only)
+
+paths:
+  /api/version:
+    get:
+      tags: [System]
+      summary: Cek versi Laravel for Go
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  laravel:
+                    type: string
+                    example: v0.5.0
+
+  /api/tools/expiring-batches:
+    get:
+      tags: [Agent Tools]
+      summary: Daftar batch aktif yang akan kedaluwarsa
+      parameters:
+        - name: hours_ahead
+          in: query
+          description: Jendela waktu ke depan dalam jam
+          schema:
+            type: integer
+            default: 6
+            example: 6
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  checked_at:
+                    type: string
+                    format: date-time
+                  hours_ahead:
+                    type: integer
+                  count:
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ExpiringBatchItem"
+
+  /api/tools/sales-velocity:
+    get:
+      tags: [Agent Tools]
+      summary: Perbandingan laju penjualan hari ini vs historis
+      parameters:
+        - name: sku_id
+          in: query
+          required: true
+          description: ID menu_items yang dicek
+          schema:
+            type: integer
+            example: 1
+        - name: lookback_hours
+          in: query
+          description: Durasi window jam terakhir (1-12)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 12
+            default: 3
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SalesVelocityResponse"
+        "400":
+          description: Parameter query tidak valid
+
+  /api/tools/high-margin-pairings:
+    get:
+      tags: [Agent Tools]
+      summary: Daftar item pasangan margin tinggi untuk bundle
+      parameters:
+        - name: category
+          in: query
+          description: Kategori menu (`pastry` atau `beverages`)
+          schema:
+            type: string
+            enum: [pastry, beverages]
+            default: beverages
+        - name: min_margin_pct
+          in: query
+          description: Batas minimum gross margin (%)
+          schema:
+            type: number
+            default: 60
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  category:
+                    type: string
+                  min_margin_pct:
+                    type: number
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PairingItem"
+
+  /api/tools/simulate-pricing:
+    post:
+      tags: [Agent Tools]
+      summary: Simulasi proyeksi margin & validasi guardrail (diskon ≤ 50%, harga > packaging_cost)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimulatePricingInput"
+            examples:
+              markdown:
+                value:
+                  batch_id: 1
+                  strategy_type: MARKDOWN
+                  proposed_price: 24000
+              bundle:
+                value:
+                  batch_id: 1
+                  strategy_type: BUNDLE
+                  bundle_sku_id: 4
+                  proposed_price: 45000
+                  expected_sell_through_pct: 75
+      responses:
+        "200":
+          description: Hasil simulasi
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SimulatePricingResponse"
+        "422":
+          description: Validasi gagal (misalnya `bundle_sku_id` kosong untuk strategi `BUNDLE`)
+
+  /api/plans:
+    get:
+      tags: [Plans (HITL)]
+      summary: Daftar antrean action plan
+      parameters:
+        - name: status
+          in: query
+          description: Filter status plan
+          schema:
+            type: string
+            enum:
+              - analyzing
+              - pending_approval
+              - approved
+              - modified_and_approved
+              - rejected
+              - executed
+              - rolled_back
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AgentActionPlan"
+
+  /api/plans/stage:
+    post:
+      tags: [Plans (HITL)]
+      summary: AI Agent menyimpan plan baru ke antrean `pending_approval`
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StagePlanInput"
+      responses:
+        "201":
+          description: Plan berhasil di-stage
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/AgentActionPlan"
+        "422":
+          description: Gagal validasi atau gagal guardrail
+
+  /api/plans/{plan}:
+    get:
+      tags: [Plans (HITL)]
+      summary: Detail 1 action plan beserta audit log
+      parameters:
+        - $ref: "#/components/parameters/PlanId"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: "#/components/schemas/AgentActionPlan"
+        "404":
+          description: Plan tidak ditemukan
+
+  /api/plans/{plan}/approve:
+    post:
+      tags: [Plans (HITL)]
+      summary: Manager menyetujui salah satu opsi lalu langsung dieksekusi ke POS
+      parameters:
+        - $ref: "#/components/parameters/PlanId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                selected_option_index:
+                  type: integer
+                  minimum: 0
+                  default: 0
+                send_promo_webhook:
+                  type: boolean
+                  default: true
+      responses:
+        "200":
+          description: Plan disetujui dan dieksekusi
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/AgentActionPlan"
+        "404":
+          description: Plan tidak ditemukan
+        "409":
+          description: Status plan bukan `pending_approval`
+        "422":
+          description: Index opsi tidak ditemukan
+
+  /api/plans/{plan}/modify:
+    post:
+      tags: [Plans (HITL)]
+      summary: Manager memodifikasi parameter promo, re-validasi guardrail, lalu eksekusi
+      parameters:
+        - $ref: "#/components/parameters/PlanId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModifyPlanInput"
+      responses:
+        "200":
+          description: Plan dimodifikasi, disetujui, dan dieksekusi
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/AgentActionPlan"
+        "404":
+          description: Plan tidak ditemukan
+        "409":
+          description: Status plan bukan `pending_approval`
+        "422":
+          description: Validasi atau guardrail gagal
+
+  /api/plans/{plan}/reject:
+    post:
+      tags: [Plans (HITL)]
+      summary: Manager menolak plan (harga POS tidak berubah)
+      parameters:
+        - $ref: "#/components/parameters/PlanId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rejection_reason:
+                  type: string
+                  maxLength: 500
+      responses:
+        "200":
+          description: Plan ditolak
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  data:
+                    $ref: "#/components/schemas/AgentActionPlan"
+        "404":
+          description: Plan tidak ditemukan
+        "409":
+          description: Status plan bukan `pending_approval`
+
+  /api/pos/menu:
+    get:
+      tags: [POS]
+      summary: Katalog menu POS live beserta promo aktif
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  menu:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/PosMenuEntry"
+                  active_promotions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ActivePromotion"
+
+  /api/pos/simulate-sale:
+    post:
+      tags: [POS]
+      summary: Simulasi transaksi beli (memotong stok batch aktif secara FIFO)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sku_id, qty]
+              properties:
+                sku_id:
+                  type: integer
+                qty:
+                  type: integer
+                  minimum: 1
+                  maximum: 50
+                promo_id:
+                  type: integer
+                  nullable: true
+                weather_condition:
+                  type: string
+                  maxLength: 50
+                  default: CLEAR
+      responses:
+        "201":
+          description: Simulasi penjualan berhasil
+        "422":
+          description: Validasi gagal atau stok tidak mencukupi
+
+  /api/demo/trigger-rollback:
+    post:
+      tags: [Demo]
+      summary: Memicu rollback harga & menonaktifkan promo aktif
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force_all:
+                  type: boolean
+                  default: true
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  rolled_back_promo_ids:
+                    type: array
+                    items:
+                      type: integer
+
+  /api/demo/reset-scenario:
+    post:
+      tags: [Demo]
+      summary: Reset cepat ke skenario demo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preset]
+              properties:
+                preset:
+                  type: string
+                  enum: [rainy_tuesday, sunny_saturday]
+      responses:
+        "200":
+          description: Skenario berhasil direset
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  preset:
+                    type: string
+
+  /api/audit-logs:
+    get:
+      tags: [Audit Logs]
+      summary: Riwayat audit log (maksimal 100 terbaru)
+      parameters:
+        - name: action_name
+          in: query
+          description: Filter berdasarkan nama aksi (mis. `stage_action_plan`, `approve_plan`, `dispatch_promo_webhook`, `rollback_promotion`)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ExecutionAuditLog"
+
+components:
+  parameters:
+    PlanId:
+      name: plan
+      in: path
+      required: true
+      description: ID agent_action_plans
+      schema:
+        type: integer
+
+  schemas:
+    ExpiringBatchItem:
+      type: object
+      properties:
+        batch_id: { type: integer }
+        sku_id: { type: integer }
+        sku_code: { type: string }
+        name: { type: string }
+        remaining_qty: { type: integer }
+        unit_cogs: { type: number }
+        base_price: { type: number }
+        packaging_cost: { type: number }
+        cogs_at_risk_rp: { type: number }
+        expires_at: { type: string, format: date-time }
+        hours_left: { type: number }
+
+    SalesVelocityResponse:
+      type: object
+      properties:
+        sku_id: { type: integer }
+        lookback_hours: { type: integer }
+        today_units_sold: { type: integer }
+        current_hourly_rate: { type: number }
+        historical_avg_rate: { type: number }
+        velocity_ratio: { type: number }
+        sample_days: { type: integer }
+
+    PairingItem:
+      type: object
+      properties:
+        sku_id: { type: integer }
+        sku_code: { type: string }
+        name: { type: string }
+        base_price: { type: number }
+        unit_cogs: { type: number }
+        gross_margin_pct: { type: number }
+
+    SimulatePricingInput:
+      type: object
+      required: [batch_id, strategy_type, proposed_price]
+      properties:
+        batch_id: { type: integer }
+        strategy_type:
+          type: string
+          enum: [BUNDLE, MARKDOWN]
+        proposed_price: { type: number, minimum: 0 }
+        bundle_sku_id: { type: integer, nullable: true }
+        expected_sell_through_pct: { type: number, minimum: 0, maximum: 100, nullable: true }
+
+    SimulatePricingResponse:
+      type: object
+      properties:
+        batch_id: { type: integer }
+        strategy_type: { type: string }
+        base_total_price_rp: { type: number }
+        proposed_price_rp: { type: number }
+        discount_pct: { type: number }
+        projected_units_cleared: { type: integer }
+        projected_waste_units: { type: integer }
+        waste_loss_zero_action_rp: { type: number }
+        net_margin_recovery_rp: { type: number }
+        blended_margin_pct: { type: number }
+        guardrail_pass: { type: boolean }
+        guardrail_errors:
+          type: array
+          items: { type: string }
+
+    StagePlanInput:
+      type: object
+      required: [batch_id, weather_snapshot, velocity_snapshot, reasoning_summary, proposed_options]
+      properties:
+        batch_id: { type: integer }
+        weather_snapshot: { type: object, additionalProperties: true }
+        velocity_snapshot: { type: object, additionalProperties: true }
+        reasoning_summary: { type: string }
+        proposed_options:
+          type: array
+          minItems: 1
+          items: { type: object, additionalProperties: true }
+        revert_at: { type: string, format: date-time, nullable: true }
+
+    ModifyPlanInput:
+      type: object
+      required: [strategy_type, title, proposed_price]
+      properties:
+        strategy_type:
+          type: string
+          enum: [BUNDLE, MARKDOWN]
+        title: { type: string, maxLength: 150 }
+        proposed_price: { type: number, minimum: 0 }
+        paired_sku_id: { type: integer, nullable: true }
+        promo_message: { type: string, maxLength: 500, nullable: true }
+        send_promo_webhook: { type: boolean, nullable: true }
+
+    PosMenuEntry:
+      type: object
+      properties:
+        id: { type: integer }
+        sku_code: { type: string }
+        name: { type: string }
+        category: { type: string, enum: [pastry, beverages] }
+        base_price: { type: number }
+        active_price: { type: number }
+        is_discounted: { type: boolean }
+        unit_cogs: { type: number }
+        gross_margin_pct: { type: number }
+        remaining_stock: { type: integer, nullable: true }
+
+    ActivePromotion:
+      type: object
+      properties:
+        id: { type: integer }
+        plan_id: { type: integer }
+        promo_type: { type: string, enum: [bundle, markdown] }
+        title: { type: string }
+        primary_sku_id: { type: integer }
+        paired_sku_id: { type: integer, nullable: true }
+        original_price: { type: string }
+        promo_price: { type: string }
+        is_active: { type: boolean }
+        starts_at: { type: string, format: date-time }
+        revert_at: { type: string, format: date-time }
+
+    AgentActionPlan:
+      type: object
+      properties:
+        id: { type: integer }
+        batch_id: { type: integer }
+        status:
+          type: string
+          enum:
+            - analyzing
+            - pending_approval
+            - approved
+            - modified_and_approved
+            - rejected
+            - executed
+            - rolled_back
+        weather_snapshot: { type: object, additionalProperties: true }
+        velocity_snapshot: { type: object, additionalProperties: true }
+        reasoning_summary: { type: string, nullable: true }
+        proposed_options:
+          type: array
+          items: { type: object, additionalProperties: true }
+        selected_payload: { type: object, nullable: true, additionalProperties: true }
+        rejection_reason: { type: string, nullable: true }
+        revert_at: { type: string, format: date-time, nullable: true }
+        decided_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    ExecutionAuditLog:
+      type: object
+      properties:
+        id: { type: integer }
+        plan_id: { type: integer, nullable: true }
+        actor_type: { type: string, enum: [agent, human, system_scheduler] }
+        action_name: { type: string }
+        tool_input: { type: object, nullable: true, additionalProperties: true }
+        tool_output: { type: object, nullable: true, additionalProperties: true }
+        before_state: { type: object, nullable: true, additionalProperties: true }
+        after_state: { type: object, nullable: true, additionalProperties: true }
+        created_at: { type: string, format: date-time }

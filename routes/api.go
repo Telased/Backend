@@ -5,10 +5,53 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
+
+	"app/handlers/auditlogs"
+	"app/handlers/demoscenarios"
+	"app/handlers/expiringbatches"
+	"app/handlers/highmarginpairings"
+	"app/handlers/planapprovals"
+	"app/handlers/planmodifications"
+	"app/handlers/planrejections"
+	"app/handlers/plans"
+	"app/handlers/posmenus"
+	"app/handlers/possales"
+	"app/handlers/pricingsimulations"
+	"app/handlers/promorollbacks"
+	"app/handlers/salesvelocities"
+	"app/handlers/stagedplans"
 )
 
 func API(route *routing.Router, cfg *config.Config) {
 	route.Get("/version", version)
+
+	route.Prefix("/tools").Group(func(route *routing.Router) {
+		route.Get("/expiring-batches", expiringbatches.Index)
+		route.Get("/sales-velocity", salesvelocities.Index)
+		route.Get("/high-margin-pairings", highmarginpairings.Index)
+		route.Post("/simulate-pricing", pricingsimulations.Store)
+	})
+
+	route.Prefix("/plans").Group(func(route *routing.Router) {
+		route.Get("/", plans.Index)
+		route.Post("/stage", stagedplans.Store)
+		route.Get("/{plan}", plans.Show)
+		route.Post("/{plan}/approve", planapprovals.Store)
+		route.Post("/{plan}/modify", planmodifications.Store)
+		route.Post("/{plan}/reject", planrejections.Store)
+	})
+
+	route.Prefix("/pos").Group(func(route *routing.Router) {
+		route.Get("/menu", posmenus.Index)
+		route.Post("/simulate-sale", possales.Store)
+	})
+
+	route.Prefix("/demo").Group(func(route *routing.Router) {
+		route.Post("/trigger-rollback", promorollbacks.Store)
+		route.Post("/reset-scenario", demoscenarios.Store)
+	})
+
+	route.Get("/audit-logs", auditlogs.Index)
 }
 
 func version(*web.Request) *web.Response {
