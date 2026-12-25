@@ -7,6 +7,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/handlers/agentruns"
+	"app/handlers/approvalcards"
 	"app/handlers/auditlogs"
 	"app/handlers/demoscenarios"
 	"app/handlers/demoweathers"
@@ -37,6 +38,8 @@ func API(route *routing.Router, cfg *config.Config) {
 	})
 
 	route.Post("/agent/runs", agentruns.Store)
+
+	route.Get("/approval-cards", approvalcards.Index)
 
 	route.Prefix("/plans").Group(func(route *routing.Router) {
 		route.Get("/", plans.Index)

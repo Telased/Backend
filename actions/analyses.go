@@ -184,15 +184,25 @@ func batchBusy(ctx context.Context, batch *models.InventoryBatch) (bool, error) 
 
 	promoted, err := model.Query[models.ActivePromotion]().
 		WhereEq("is_active", true).
-		WhereGroup(func(q *model.Builder[models.ActivePromotion]) *model.Builder[models.ActivePromotion] {
-			return q.WhereRelationEq("agent_action_plan", "batch_id", batch.ID).
-				OrWhereGroup(func(q *model.Builder[models.ActivePromotion]) *model.Builder[models.ActivePromotion] {
-					return q.WhereEq("primary_sku_id", batch.SKUID).WhereEq("promo_type", models.PromoTypeMarkdown)
-				})
-		}).
+		WhereRelationEq("agent_action_plan", "batch_id", batch.ID).
 		Exists(ctx)
 	if err != nil {
 		return false, fmt.Errorf("find active promotions of batch %d: %w", batch.ID, err)
 	}
-	return promoted, nil
+	if promoted {
+		return true, nil
+	}
+	return markedDown(ctx, batch.SKUID)
+}
+
+func markedDown(ctx context.Context, skuID int64) (bool, error) {
+	found, err := model.Query[models.ActivePromotion]().
+		WhereEq("is_active", true).
+		WhereEq("primary_sku_id", skuID).
+		WhereEq("promo_type", models.PromoTypeMarkdown).
+		Exists(ctx)
+	if err != nil {
+		return false, fmt.Errorf("find active markdowns of menu_item %d: %w", skuID, err)
+	}
+	return found, nil
 }
