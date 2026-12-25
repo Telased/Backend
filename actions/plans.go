@@ -34,22 +34,43 @@ func ValidateGuardrails(ctx context.Context, batch *models.InventoryBatch, paylo
 	primary := batch.MenuItem
 	proposedPrice := toFloat64(payload["proposed_price"])
 	strategy := strings.ToUpper(toString(payload["strategy_type"]))
-	if strategy == "" {
-		strategy = "MARKDOWN"
-	}
 
 	baseTotal := primary.BasePrice.Float64()
 	minFloor := primary.PackagingCost.Float64()
 
-	if strategy == "BUNDLE" {
-		if pairedID, ok := toInt64(payload["paired_sku_id"]); ok && pairedID > 0 {
-			paired, err := model.Find[models.MenuItem](ctx, pairedID)
-			if err != nil {
-				return []string{"paired_sku_id tidak ditemukan."}, nil
-			}
-			baseTotal += paired.BasePrice.Float64()
-			minFloor += paired.PackagingCost.Float64()
+	var errs []string
+	switch strategy {
+	case strategyMarkdown:
+	case strategyBundle:
+		pairedID, ok := toInt64(payload["paired_sku_id"])
+		if !ok {
+			errs = append(errs, "paired_sku_id wajib diisi untuk strategi BUNDLE.")
+			break
 		}
+		if pairedID == primary.ID {
+			errs = append(errs, "paired_sku_id tidak boleh sama dengan produk batch ini.")
+			break
+		}
+		paired, err := model.Find[models.MenuItem](ctx, pairedID)
+		if db.IsNotFound(err) {
+			errs = append(errs, "paired_sku_id tidak ditemukan.")
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("find paired menu_item %d: %w", pairedID, err)
+		}
+		baseTotal += paired.BasePrice.Float64()
+		minFloor += paired.PackagingCost.Float64()
+	default:
+		errs = append(errs, "strategy_type harus BUNDLE atau MARKDOWN.")
+	}
+
+	if proposedPrice <= 0 {
+		return append(errs, "proposed_price wajib diisi dan harus lebih dari 0."), nil
+	}
+	// The price limits depend on a valid strategy and pair...
+	if len(errs) > 0 {
+		return errs, nil
 	}
 
 	discountPct := 100.0
@@ -57,12 +78,14 @@ func ValidateGuardrails(ctx context.Context, batch *models.InventoryBatch, paylo
 		discountPct = ((baseTotal - proposedPrice) / baseTotal) * 100
 	}
 
-	var errs []string
-	if discountPct > 50 {
+	if discountPct > maxDiscountPct {
 		errs = append(errs, "Diskon melebihi batas maksimal 50%.")
 	}
 	if proposedPrice <= minFloor {
 		errs = append(errs, fmt.Sprintf("Harga akhir harus di atas packaging_cost (Rp %.2f).", minFloor))
+	}
+	if proposedPrice >= baseTotal {
+		errs = append(errs, fmt.Sprintf("Harga harus di bawah harga dasar (Rp %.2f).", baseTotal))
 	}
 
 	return errs, nil

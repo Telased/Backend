@@ -159,8 +159,10 @@ func TestSimulatePricingGuardrails(t *testing.T) {
 }
 
 func TestPlanLifecycleStageApproveAndRollback(t *testing.T) {
-	client := tests.New(t)
-	pastry, _, batch := seedTestMenuAndBatch(t, client.Context())
+	client := newWeatherClient(t, nil)
+	travelToAfternoon(t, client)
+	fakeForecast(client, forecast(65))
+	pastry, beverage, batch := seedTestMenuAndBatch(t, client.Context())
 
 	// 1. Stage plan
 	stageResp := client.PostJSON("/api/plans/stage", map[string]any{
@@ -173,6 +175,12 @@ func TestPlanLifecycleStageApproveAndRollback(t *testing.T) {
 				"strategy_type":  "MARKDOWN",
 				"title":          "Flash Sale Almond Croissant",
 				"proposed_price": 24000,
+			},
+			{
+				"strategy_type":  "BUNDLE",
+				"title":          "Paket Hujan",
+				"proposed_price": 45000,
+				"paired_sku_id":  beverage.ID,
 			},
 		},
 	}).AssertStatus(http.StatusCreated)

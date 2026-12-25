@@ -1,0 +1,239 @@
+package actions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"go.laravel.com/db"
+	"go.laravel.com/model"
+
+	"app/models"
+)
+
+const (
+	minPlanOptions        = 2
+	maxTitleLength        = 150
+	maxPromoMessageLength = 500
+)
+
+var ErrPlanNotAnalyzing = errors.New("plan sudah tidak berstatus analyzing")
+
+type StageInput struct {
+	PlanID    int64
+	BatchID   int64
+	Reasoning string
+	Options   []PlanOption
+	RevertAt  *time.Time
+	Demand    Demand
+}
+
+type GuardrailError struct {
+	Messages []string
+}
+
+func (e *GuardrailError) Error() string {
+	return strings.Join(e.Messages, " ")
+}
+
+// StagePlan submits options for approval, on a new plan when PlanID is 0 and on that analyzing plan otherwise.
+// It returns a *GuardrailError listing every problem when the options can't be staged.
+func StagePlan(ctx context.Context, in StageInput) (*models.AgentActionPlan, error) {
+	return db.TransactionValue(ctx, func(ctx context.Context) (*models.AgentActionPlan, error) {
+		batch, err := model.Query[models.InventoryBatch]().
+			With("menu_item").
+			WhereEq("id", in.BatchID).
+			LockForUpdate().
+			First(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("lock batch %d: %w", in.BatchID, err)
+		}
+
+		plan, err := planToStage(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+
+		now, _, err := JakartaNow(ctx)
+		if err != nil {
+			return nil, err
+		}
+
+		options := normalizeOptions(in.Options)
+		problems, err := stagingProblems(ctx, now, &batch, in, options)
+		if err != nil {
+			return nil, err
+		}
+		if len(problems) > 0 {
+			return nil, &GuardrailError{Messages: problems}
+		}
+
+		for i := range options {
+			projection, err := SimulatePricing(ctx, &batch, options[i], in.Demand)
+			if err != nil {
+				return nil, fmt.Errorf("project option %d: %w", i+1, err)
+			}
+			options[i].Projection = &projection
+		}
+
+		revertAt := closingTime(now)
+		if in.RevertAt != nil && in.RevertAt.Before(revertAt) {
+			revertAt = *in.RevertAt
+		}
+
+		return plan, submitPlan(ctx, plan, in, options, revertAt)
+	})
+}
+
+func planToStage(ctx context.Context, in StageInput) (*models.AgentActionPlan, error) {
+	if in.PlanID == 0 {
+		return &models.AgentActionPlan{BatchID: in.BatchID}, nil
+	}
+
+	plan, err := model.Query[models.AgentActionPlan]().
+		WhereEq("id", in.PlanID).
+		LockForUpdate().
+		First(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("lock plan %d: %w", in.PlanID, err)
+	}
+	if plan.BatchID != in.BatchID {
+		return nil, fmt.Errorf("plan %d belongs to batch %d, not %d", plan.ID, plan.BatchID, in.BatchID)
+	}
+	if plan.Status != models.PlanStatusAnalyzing {
+		return nil, ErrPlanNotAnalyzing
+	}
+	return &plan, nil
+}
+
+func normalizeOptions(options []PlanOption) []PlanOption {
+	normalized := make([]PlanOption, len(options))
+	for i, option := range options {
+		option.StrategyType = strings.ToUpper(strings.TrimSpace(option.StrategyType))
+		option.Title = strings.TrimSpace(option.Title)
+		option.ProposedPrice = round2(option.ProposedPrice)
+		option.Projection = nil
+		if option.StrategyType == strategyMarkdown {
+			option.PairedSKUID = nil
+		}
+		normalized[i] = option
+	}
+	return normalized
+}
+
+func stagingProblems(ctx context.Context, now time.Time, batch *models.InventoryBatch, in StageInput, options []PlanOption) ([]string, error) {
+	problems := SellingProblems(now, batch)
+	if batch.RemainingQty <= 0 {
+		problems = append(problems, "Stok batch sudah habis.")
+	} else if in.Demand.ShouldHold(batch.RemainingQty) {
+		problems = append(problems, "Produk masih laku dan stok diproyeksikan habis dengan harga normal: wajib Hold Full Price.")
+	}
+	if in.RevertAt != nil && !in.RevertAt.After(now) {
+		problems = append(problems, "revert_at harus setelah waktu sekarang.")
+	}
+	if len(options) < minPlanOptions {
+		problems = append(problems, fmt.Sprintf("Minimal %d opsi harus diajukan.", minPlanOptions))
+	}
+
+	for i, option := range options {
+		payload := map[string]any{
+			"strategy_type":  option.StrategyType,
+			"proposed_price": option.ProposedPrice,
+		}
+		if option.PairedSKUID != nil {
+			payload["paired_sku_id"] = *option.PairedSKUID
+		}
+		messages, err := ValidateGuardrails(ctx, batch, payload)
+		if err != nil {
+			return nil, err
+		}
+		if utf8.RuneCountInString(option.Title) > maxTitleLength {
+			messages = append(messages, fmt.Sprintf("title maksimal %d karakter.", maxTitleLength))
+		}
+		if utf8.RuneCountInString(option.PromoMessage) > maxPromoMessageLength {
+			messages = append(messages, fmt.Sprintf("promo_message maksimal %d karakter.", maxPromoMessageLength))
+		}
+		for _, message := range messages {
+			problems = append(problems, fmt.Sprintf("Opsi #%d: %s", i+1, message))
+		}
+	}
+	return problems, nil
+}
+
+func submitPlan(ctx context.Context, plan *models.AgentActionPlan, in StageInput, options []PlanOption, revertAt time.Time) error {
+	weatherSnapshot, err := toJSONValue[map[string]any](in.Demand.Weather)
+	if err != nil {
+		return err
+	}
+	velocitySnapshot, err := toJSONValue[map[string]any](in.Demand.Velocity)
+	if err != nil {
+		return err
+	}
+	proposedOptions, err := toJSONValue[[]map[string]any](options)
+	if err != nil {
+		return err
+	}
+
+	var beforeState *db.JSON[map[string]any]
+	if plan.ID != 0 {
+		before := db.NewJSON(map[string]any{"status": plan.Status})
+		beforeState = &before
+	}
+
+	plan.Status = models.PlanStatusPendingApproval
+	plan.WeatherSnapshot = db.NewJSON(weatherSnapshot)
+	plan.VelocitySnapshot = db.NewJSON(velocitySnapshot)
+	plan.ReasoningSummary = &in.Reasoning
+	plan.ProposedOptions = db.NewJSON(proposedOptions)
+	plan.RevertAt = &revertAt
+
+	save := model.Save[models.AgentActionPlan]
+	if plan.ID == 0 {
+		save = model.Create[models.AgentActionPlan]
+	}
+	if err := save(ctx, plan); err != nil {
+		return fmt.Errorf("save staged plan: %w", err)
+	}
+
+	toolInput := db.NewJSON(map[string]any{
+		"batch_id":          in.BatchID,
+		"weather_snapshot":  weatherSnapshot,
+		"velocity_snapshot": velocitySnapshot,
+		"reasoning_summary": in.Reasoning,
+		"proposed_options":  proposedOptions,
+		"revert_at":         revertAt.Format(time.RFC3339),
+	})
+	toolOutput := db.NewJSON(map[string]any{
+		"plan_id": plan.ID,
+		"status":  plan.Status,
+	})
+	afterState := db.NewJSON(map[string]any{"status": plan.Status})
+	if err := model.Create(ctx, &models.ExecutionAuditLog{
+		PlanID:      &plan.ID,
+		ActorType:   models.ActorAgent,
+		ActionName:  "stage_action_plan",
+		ToolInput:   &toolInput,
+		ToolOutput:  &toolOutput,
+		BeforeState: beforeState,
+		AfterState:  &afterState,
+	}); err != nil {
+		return fmt.Errorf("log stage_action_plan: %w", err)
+	}
+	return nil
+}
+
+func toJSONValue[T any](v any) (T, error) {
+	var value T
+	encoded, err := json.Marshal(v)
+	if err != nil {
+		return value, fmt.Errorf("encode %T: %w", v, err)
+	}
+	if err := json.Unmarshal(encoded, &value); err != nil {
+		return value, fmt.Errorf("decode %T: %w", v, err)
+	}
+	return value, nil
+}
