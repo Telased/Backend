@@ -117,7 +117,9 @@ func TestHighMarginPairingsFiltersByMargin(t *testing.T) {
 }
 
 func TestSimulatePricingGuardrails(t *testing.T) {
-	client := tests.New(t)
+	client := newWeatherClient(t, nil)
+	travelToAfternoon(t, client)
+	fakeForecast(client, forecast(0))
 	_, _, batch := seedTestMenuAndBatch(t, client.Context())
 
 	// Diskon 25% (Rp 32.000 -> Rp 24.000) harus lolos guardrail
