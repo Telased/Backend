@@ -121,6 +121,29 @@ func TestClearanceAgentHoldsOnASunnyDay(t *testing.T) {
 	f.client.AssertDatabaseHas("menu_items", db.Values{"id": f.pastry.ID, "active_price": 32000})
 }
 
+func TestClearanceAgentIsToldToHoldWhenNoPromoBeatsFullPrice(t *testing.T) {
+	f := newFixture(t)
+	f.fake.Respond(hold())
+
+	f.run()
+
+	request := f.fake.Requests()[0].Request
+	texts := map[string]string{"instructions": request.Instructions}
+	for _, tool := range request.Tools {
+		if tool.Name == "stage_action_plan" || tool.Name == "hold_full_price" {
+			texts[tool.Name] = tool.Description
+		}
+	}
+	if len(texts) != 3 {
+		t.Fatalf("expected the instructions and both decision tools, got %v", texts)
+	}
+	for name, text := range texts {
+		if !strings.Contains(text, "net_margin_recovery_rp") {
+			t.Errorf("expected %s to require a positive net_margin_recovery_rp, got %q", name, text)
+		}
+	}
+}
+
 func TestClearanceAgentRetriesRejectedOptions(t *testing.T) {
 	f := newFixture(t)
 	f.fake.Respond(
@@ -161,9 +184,16 @@ func TestClearanceAgentAuditsCallsThatNeverRun(t *testing.T) {
 	f.client.AssertDatabaseHas("agent_action_plans", db.Values{"id": f.plan.ID, "status": "no_action"})
 }
 
+func providerError(status int) aitest.Responder {
+	return func(aitest.RecordedRequest) (aitest.Reply, error) {
+		return aitest.Fail(&ai.ProviderError{Provider: "gemini", Status: status, Message: "failed"}), nil
+	}
+}
+
 func TestClearanceAgentFailures(t *testing.T) {
 	const (
 		unavailable = "Layanan AI sedang tidak tersedia. Jalankan analisis lagi nanti."
+		refused     = "Layanan AI menolak permintaan. Periksa konfigurasi AI."
 		internal    = "Analisis AI gagal karena masalah internal."
 	)
 	for name, tc := range map[string]struct {
@@ -171,10 +201,14 @@ func TestClearanceAgentFailures(t *testing.T) {
 		prompts   int
 		reason    string
 	}{
-		"overloaded": {func(aitest.RecordedRequest) (aitest.Reply, error) { return aitest.Overloaded(), nil }, 1, unavailable},
-		"provider error": {func(aitest.RecordedRequest) (aitest.Reply, error) {
-			return aitest.Fail(&ai.ProviderError{Provider: "gemini", Status: 400, Message: "bad request"}), nil
-		}, 1, unavailable},
+		"overloaded":       {func(aitest.RecordedRequest) (aitest.Reply, error) { return aitest.Overloaded(), nil }, 1, unavailable},
+		"server error":     {providerError(503), 1, unavailable},
+		"no response":      {providerError(0), 1, unavailable},
+		"bad request":      {providerError(400), 1, refused},
+		"invalid key":      {providerError(401), 1, refused},
+		"request timeout":  {providerError(408), 1, unavailable},
+		"no credits":       {func(aitest.RecordedRequest) (aitest.Reply, error) { return aitest.InsufficientCredits(), nil }, 1, refused},
+		"rate limited":     {func(aitest.RecordedRequest) (aitest.Reply, error) { return aitest.RateLimited(), nil }, 1, unavailable},
 		"unexpected error": {func(aitest.RecordedRequest) (aitest.Reply, error) { return aitest.Fail(errors.New("boom")), nil }, 1, internal},
 		"panic":            {func(aitest.RecordedRequest) (aitest.Reply, error) { panic("boom") }, 1, internal},
 		"text answer": {func(aitest.RecordedRequest) (aitest.Reply, error) { return aitest.Text("Sebaiknya diskon 20%."), nil }, 1,
@@ -306,5 +340,5 @@ func TestClearanceAgentLogsUsageWithoutKeys(t *testing.T) {
 		t.Errorf("expected no API key in the log, got %s", logs)
 	}
 	f.assertActions("get_weather_context", "agent_run_failed")
-	f.assertRunFailed("Layanan AI sedang tidak tersedia. Jalankan analisis lagi nanti.")
+	f.assertRunFailed("Layanan AI menolak permintaan. Periksa konfigurasi AI.")
 }

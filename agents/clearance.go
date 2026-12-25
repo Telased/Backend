@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -28,8 +29,8 @@ Langkah:
 1. Panggil get_sales_velocity dengan sku_id batch, dan get_weather_context.
 2. Kalau stok habis, batch tidak aktif atau kedaluwarsa, atau toko tutup, panggil hold_full_price.
 3. Selain itu, cari produk pasangan dengan get_high_margin_pairings (category beverages atau pastry), lalu bandingkan minimal satu BUNDLE dan satu MARKDOWN dengan simulate_pricing_plan.
-4. Kalau simulasi menunjukkan hold_required true, produk masih laku: panggil hold_full_price.
-5. Kalau tidak, ajukan 2 sampai 5 opsi berbeda dengan stage_action_plan. Opsi pertama adalah rekomendasimu; utamakan BUNDLE. Kalau tidak ada pasangan yang cocok, ajukan MARKDOWN dengan harga berbeda.
+4. Kalau hold_required true, atau tidak ada simulasi dengan net_margin_recovery_rp positif, harga normal lebih baik: panggil hold_full_price.
+5. Kalau tidak, ajukan 2 sampai 5 opsi berbeda dengan stage_action_plan. Opsi pertama adalah rekomendasimu dan net_margin_recovery_rp-nya harus positif; utamakan BUNDLE yang positif. Kalau tidak ada pasangan yang cocok, ajukan MARKDOWN dengan harga berbeda.
 
 Aturan:
 - Diskon maksimal 50% dari harga dasar (untuk BUNDLE, dari jumlah harga dasar kedua produk), dan harga akhir harus di atas biaya kemasan.
@@ -177,18 +178,29 @@ func failureReason(err error) string {
 	if _, ok := errors.AsType[*ai.TooManyStepsError](err); ok {
 		return "Agent AI mencapai batas langkah tanpa mengambil keputusan."
 	}
+	if isProviderRefusal(err) {
+		return "Layanan AI menolak permintaan. Periksa konfigurasi AI."
+	}
 	if isProviderFailure(err) {
 		return "Layanan AI sedang tidak tersedia. Jalankan analisis lagi nanti."
 	}
 	return "Analisis AI gagal karena masalah internal."
 }
 
+// isProviderRefusal reports whether the provider would refuse the same request again.
+func isProviderRefusal(err error) bool {
+	if _, unpaid := errors.AsType[*ai.InsufficientCreditsError](err); unpaid {
+		return true
+	}
+	failure, ok := errors.AsType[*ai.ProviderError](err)
+	return ok && failure.Status >= 400 && failure.Status < 500 && failure.Status != http.StatusRequestTimeout
+}
+
 func isProviderFailure(err error) bool {
 	_, failed := errors.AsType[*ai.ProviderError](err)
 	_, overloaded := errors.AsType[*ai.OverloadedError](err)
 	_, limited := errors.AsType[*ai.RateLimitedError](err)
-	_, unpaid := errors.AsType[*ai.InsufficientCreditsError](err)
-	return failed || overloaded || limited || unpaid
+	return failed || overloaded || limited
 }
 
 // withoutAPIKeys guards against providers that repeat a rejected key in their error message.

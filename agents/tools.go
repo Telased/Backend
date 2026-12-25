@@ -160,10 +160,10 @@ func clearanceTools(planID, batchID int64) []ai.Tool {
 			c.simulate),
 		// StagePlan and HoldFullPrice log their own success, in the transaction that saves the decision...
 		newTool("stage_action_plan",
-			"Submit the options for the manager's approval and finish the analysis. Nothing changes in the store until the manager approves. If it is rejected, fix every listed problem and submit again. When the batch is sold out or expired, the store is closed, or a hold is required, use hold_full_price instead.",
+			"Submit the options for the manager's approval and finish the analysis. Nothing changes in the store until the manager approves. If it is rejected, fix every listed problem and submit again. The first option must have a positive net_margin_recovery_rp in simulate_pricing_plan. When no simulated offer has one, the batch is sold out or expired, the store is closed, or a hold is required, use hold_full_price instead.",
 			auditedFailures(planID, "stage_action_plan", c.stage)),
 		newTool("hold_full_price",
-			"Decide to keep the regular price without a promo, and finish the analysis. Use it when the product sells well enough by itself, and also when the batch is sold out or expired, or the store is closed.",
+			"Decide to keep the regular price without a promo, and finish the analysis. Use it when the product sells well enough by itself, when no simulated offer has a positive net_margin_recovery_rp, and also when the batch is sold out or expired, or the store is closed.",
 			auditedFailures(planID, "hold_full_price", c.hold)),
 	}
 }
