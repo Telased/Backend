@@ -15,6 +15,16 @@ import (
 	"app/tests"
 )
 
+type velocityResponse struct {
+	SKUID             int64   `json:"sku_id"`
+	LookbackHours     int     `json:"lookback_hours"`
+	TodayUnitsSold    int64   `json:"today_units_sold"`
+	CurrentHourlyRate float64 `json:"current_hourly_rate"`
+	HistoricalAvgRate float64 `json:"historical_avg_rate"`
+	VelocityRatio     float64 `json:"velocity_ratio"`
+	SampleDays        int     `json:"sample_days"`
+}
+
 func travelToAfternoon(t *testing.T, client *laraveltest.Client) time.Time {
 	t.Helper()
 	loc, err := time.LoadLocation("Asia/Jakarta")
@@ -40,11 +50,11 @@ func recordSale(t *testing.T, client *laraveltest.Client, skuID, qty int64, sold
 	}
 }
 
-func getVelocity(t *testing.T, client *laraveltest.Client, skuID int64) actions.Velocity {
+func getVelocity(t *testing.T, client *laraveltest.Client, skuID int64) velocityResponse {
 	t.Helper()
 	resp := client.GetJSON(fmt.Sprintf("/api/tools/sales-velocity?sku_id=%d&lookback_hours=3", skuID)).AssertOK()
 
-	var velocity actions.Velocity
+	var velocity velocityResponse
 	if err := json.Unmarshal([]byte(resp.Body), &velocity); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +64,7 @@ func getVelocity(t *testing.T, client *laraveltest.Client, skuID int64) actions.
 func TestSalesVelocityUsesSameLocalWindow(t *testing.T) {
 	client := tests.New(t)
 	now := travelToAfternoon(t, client)
-	pastry, _, _ := seedTestMenuAndBatch(t, client.Context())
+	pastry, beverage, _ := seedTestMenuAndBatch(t, client.Context())
 
 	for _, days := range []int{7, 14} {
 		day := now.AddDate(0, 0, -days)
@@ -63,7 +73,11 @@ func TestSalesVelocityUsesSameLocalWindow(t *testing.T) {
 	}
 	recordSale(t, client, pastry.ID, 3, now.Add(-time.Hour))
 
-	want := actions.Velocity{
+	recordSale(t, client, pastry.ID, 100, now.AddDate(0, 0, -7))
+	recordSale(t, client, beverage.ID, 50, now.Add(-time.Hour))
+	recordSale(t, client, beverage.ID, 50, now.AddDate(0, 0, -7).Add(-time.Hour))
+
+	want := velocityResponse{
 		SKUID:             pastry.ID,
 		LookbackHours:     3,
 		TodayUnitsSold:    3,
@@ -99,5 +113,32 @@ func TestSalesVelocityWithoutHistory(t *testing.T) {
 	got := getVelocity(t, client, pastry.ID)
 	if got.VelocityRatio != 1 || got.SampleDays != 0 {
 		t.Fatalf("expected ratio 1 without samples, got %+v", got)
+	}
+}
+
+func TestSalesVelocityIgnoresSalesOlderThanEightWeeks(t *testing.T) {
+	client := tests.New(t)
+	now := travelToAfternoon(t, client)
+	pastry, _, _ := seedTestMenuAndBatch(t, client.Context())
+
+	recordSale(t, client, pastry.ID, 24, now.AddDate(0, 0, -7).Add(-time.Hour))
+	recordSale(t, client, pastry.ID, 240, now.AddDate(0, 0, -7*9).Add(-time.Hour))
+
+	got := getVelocity(t, client, pastry.ID)
+	if got.SampleDays != 8 || got.HistoricalAvgRate != 1 {
+		t.Fatalf("expected 8 samples averaging 1 per hour, got %+v", got)
+	}
+}
+
+func TestSalesVelocityRejectsLookbackOutOfRange(t *testing.T) {
+	client := tests.New(t)
+
+	for _, hours := range []int{0, 13} {
+		if _, err := actions.SalesVelocity(client.Context(), 1, hours); err == nil {
+			t.Errorf("expected lookback of %d hours to be rejected", hours)
+		}
+	}
+	if _, err := actions.SalesVelocity(client.Context(), 1, 12); err != nil {
+		t.Errorf("expected lookback of 12 hours to be accepted, got %v", err)
 	}
 }

@@ -9,7 +9,10 @@ import (
 	"go.laravel.com/db"
 )
 
-const velocityHistoryWeeks = 8
+const (
+	velocityHistoryWeeks = 8
+	maxLookbackHours     = 12
+)
 
 type Velocity struct {
 	SKUID             int64   `json:"sku_id"`
@@ -22,8 +25,8 @@ type Velocity struct {
 }
 
 func SalesVelocity(ctx context.Context, skuID int64, lookbackHours int) (Velocity, error) {
-	if lookbackHours < 1 {
-		return Velocity{}, fmt.Errorf("lookback hours must be at least 1, got %d", lookbackHours)
+	if lookbackHours < 1 || lookbackHours > maxLookbackHours {
+		return Velocity{}, fmt.Errorf("lookback hours must be between 1 and %d, got %d", maxLookbackHours, lookbackHours)
 	}
 
 	now, _, err := JakartaNow(ctx)
