@@ -198,6 +198,54 @@ func TestForecastDemandFollowsWeather(t *testing.T) {
 	}
 }
 
+func TestForecastNewProductFollowsTodayInRain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		today, organic int64
+		hold           bool
+	}{
+		"sells part of the stock": {6, 8, false},
+		"sells all the stock":     {12, 14, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := tests.New(t)
+			now := travelToAfternoon(t, client)
+			batch, beverage := seedBatchWithMenu(t, client)
+			recordSale(t, client, beverage.ID, 5, now.AddDate(0, 0, -14).Add(-time.Hour))
+			recordSale(t, client, batch.SKUID, tc.today, now.Add(-time.Hour))
+
+			demand, err := actions.ForecastDemand(client.Context(), batch, weather.Context{TrafficMultiplier: 0.55})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if demand.Velocity.SampleDays != 2 || demand.Velocity.HistoricalAvgRate != 0 {
+				t.Fatalf("expected two empty sample weeks, got %+v", demand.Velocity)
+			}
+			if demand.OrganicUnits != tc.organic || demand.ShouldHold(batch.RemainingQty) != tc.hold {
+				t.Errorf("%d sold today: expected %d units and hold %v, got %+v", tc.today, tc.organic, tc.hold, demand)
+			}
+		})
+	}
+}
+
+func TestForecastUsesUnroundedCurrentRate(t *testing.T) {
+	client := tests.New(t)
+	now := travelToAfternoon(t, client)
+	batch, _ := seedBatchWithMenu(t, client)
+	batch.ExpiresAt = now.Add(4*time.Hour + 30*time.Minute)
+	recordSale(t, client, batch.SKUID, 3, now.AddDate(0, 0, -7).Add(-time.Hour))
+	recordSale(t, client, batch.SKUID, 1, now.Add(-time.Hour))
+
+	for _, multiplier := range []float64{1, 0.55} {
+		demand, err := actions.ForecastDemand(client.Context(), batch, weather.Context{TrafficMultiplier: multiplier})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if demand.OrganicUnits != 2 {
+			t.Errorf("x%v: expected a third of a unit per hour to round to 2 over 4.5 hours, got %+v", multiplier, demand)
+		}
+	}
+}
+
 func TestForecastHoursLeft(t *testing.T) {
 	client := tests.New(t)
 	batch, _ := seedBatchWithMenu(t, client)

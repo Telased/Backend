@@ -182,12 +182,14 @@ func sellingHoursLeft(now, expiresAt time.Time) float64 {
 }
 
 func expectedHourlyRate(v Velocity, w weather.Context) float64 {
-	if w.TrafficMultiplier >= 1 || v.SampleDays == 0 {
-		return v.CurrentHourlyRate
+	// CurrentHourlyRate is rounded for display, which can shift the forecast by a unit...
+	current := float64(v.TodayUnitsSold) / float64(v.LookbackHours)
+	if w.TrafficMultiplier >= 1 || v.HistoricalAvgRate == 0 {
+		return current
 	}
 
 	// Today's sales may already be slow because of the rain, so applying both factors would count it twice...
-	return v.HistoricalAvgRate * min(v.VelocityRatio, w.TrafficMultiplier)
+	return min(current, v.HistoricalAvgRate*w.TrafficMultiplier)
 }
 
 func clearanceShare(strategy string, discountPct float64) float64 {
