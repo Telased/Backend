@@ -28,7 +28,7 @@ func (f *Input) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.StrategyType, rule.Required, rule.In("BUNDLE", "MARKDOWN")),
 		rule.Field(&f.Title, rule.Required, rule.Max(150)),
-		rule.Field(&f.ProposedPrice, rule.Required, rule.Min(0)),
+		rule.Field(&f.ProposedPrice, rule.Required, rule.Min(0), rule.Max(actions.MaxPriceRp)),
 		rule.Field(&f.PairedSKUID, rule.Exists("menu_items", "id")),
 		rule.Field(&f.PromoMessage, rule.Max(500)),
 	)

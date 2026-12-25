@@ -26,7 +26,7 @@ func (f *Input) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.BatchID, rule.Required, rule.Exists("inventory_batches", "id")),
 		rule.Field(&f.StrategyType, rule.Required, rule.In("BUNDLE", "MARKDOWN")),
-		rule.Field(&f.ProposedPrice, rule.Required, rule.Min(0)),
+		rule.Field(&f.ProposedPrice, rule.Required, rule.Min(0), rule.Max(actions.MaxPriceRp)),
 		rule.Field(&f.BundleSKUID, rule.Exists("menu_items", "id")),
 		rule.Field(&f.PairedSKUID, rule.Exists("menu_items", "id")),
 		rule.Field(&f.ExpectedSellThroughPct, rule.Min(0), rule.Max(100)),
@@ -59,6 +59,17 @@ func Store(r *web.Request) *web.Response {
 	}
 	if batch.MenuItem == nil {
 		return web.Abort(http.StatusNotFound)
+	}
+
+	now, _, err := actions.JakartaNow(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if problems := actions.SellingProblems(now, &batch); len(problems) > 0 {
+		return web.JSON(map[string]any{
+			"message": "Batch tidak bisa disimulasikan.",
+			"errors":  problems,
+		}).WithStatus(http.StatusUnprocessableEntity)
 	}
 
 	demand, err := actions.ForecastDemand(r, &batch, services.From(r).Weather.Current(r))

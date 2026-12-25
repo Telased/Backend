@@ -22,6 +22,8 @@ type Velocity struct {
 	HistoricalAvgRate float64 `json:"historical_avg_rate"`
 	VelocityRatio     float64 `json:"velocity_ratio"`
 	SampleDays        int     `json:"sample_days"`
+
+	UnroundedHistoricalRate float64 `json:"-"`
 }
 
 func SalesVelocity(ctx context.Context, skuID int64, lookbackHours int) (Velocity, error) {
@@ -67,6 +69,8 @@ func SalesVelocity(ctx context.Context, skuID int64, lookbackHours int) (Velocit
 		HistoricalAvgRate: round2(historicalRate),
 		VelocityRatio:     ratio,
 		SampleDays:        sampleDays,
+
+		UnroundedHistoricalRate: historicalRate,
 	}, nil
 }
 

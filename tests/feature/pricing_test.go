@@ -2,6 +2,7 @@ package feature_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"reflect"
@@ -9,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/model"
+	"go.laravel.com/numeric"
 
 	"app/actions"
 	"app/models"
@@ -75,15 +79,16 @@ func TestSimulatePricingProjectsClearance(t *testing.T) {
 		cleared, waste         int64
 		zeroActionNet, recover float64
 	}{
-		"bundle":              {14, 2, bundleAt(45000, beverage.ID), 11, 3, -132000, 351000},
-		"markdown":            {14, 2, markdownAt(24000), 10, 4, -132000, 176000},
-		"partial discount":    {14, 2, markdownAt(28000), 6, 8, -132000, 104000},
-		"no discount":         {14, 2, markdownAt(32000), 2, 12, -132000, 0},
-		"bundle above base":   {14, 2, bundleAt(60000, beverage.ID), 2, 12, -132000, 0},
-		"markdown above base": {14, 2, markdownAt(40000), 2, 12, -132000, 16000},
-		"sold out organic":    {14, 14, bundleAt(45000, beverage.ID), 14, 0, 252000, 0},
-		"nothing remaining":   {0, 0, markdownAt(24000), 0, 0, 0, 0},
-		"stale demand":        {1, 2, markdownAt(24000), 1, 0, 18000, -8000},
+		"bundle":                {14, 2, bundleAt(45000, beverage.ID), 11, 3, -132000, 351000},
+		"markdown":              {14, 2, markdownAt(24000), 10, 4, -132000, 176000},
+		"partial discount":      {14, 2, markdownAt(28000), 6, 8, -132000, 104000},
+		"no discount":           {14, 2, markdownAt(32000), 2, 12, -132000, 0},
+		"bundle above base":     {14, 2, bundleAt(60000, beverage.ID), 2, 12, -132000, 0},
+		"markdown above base":   {14, 2, markdownAt(40000), 2, 12, -132000, 16000},
+		"sold out organic":      {14, 14, bundleAt(45000, beverage.ID), 14, 0, 252000, 0},
+		"small bundle discount": {14, 2, bundleAt(51300, beverage.ID), 8, 6, -132000, 271800},
+		"nothing remaining":     {0, 0, markdownAt(24000), 0, 0, 0, 0},
+		"stale demand":          {1, 2, markdownAt(24000), 1, 0, 18000, -8000},
 	}
 
 	for name, tc := range cases {
@@ -100,6 +105,23 @@ func TestSimulatePricingProjectsClearance(t *testing.T) {
 				t.Errorf("expected zero action %v and recovery %v, got %+v", tc.zeroActionNet, tc.recover, got)
 			}
 		})
+	}
+}
+
+func TestSimulatePricingUsesBatchCost(t *testing.T) {
+	client := tests.New(t)
+	batch, _ := seedBatchWithMenu(t, client)
+	batch.UnitCogs = numeric.FromInt(10000)
+
+	got, err := actions.SimulatePricing(client.Context(), batch, markdownAt(24000), actions.Demand{OrganicUnits: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.WasteLossZeroActionRp != 120000 || got.ZeroActionNetRp != -76000 || got.NetMarginRecoveryRp != 176000 {
+		t.Fatalf("expected the batch's own cost of 10000 per unit, got %+v", got)
+	}
+	if got.BlendedMarginPct != 58.33 {
+		t.Fatalf("expected a 58.33%% margin, got %v", got.BlendedMarginPct)
 	}
 }
 
@@ -246,6 +268,75 @@ func TestForecastUsesUnroundedCurrentRate(t *testing.T) {
 	}
 }
 
+func TestForecastUsesUnroundedHistoricalRate(t *testing.T) {
+	client := tests.New(t)
+	now := travelToAfternoon(t, client)
+	batch, _ := seedBatchWithMenu(t, client)
+	batch.ExpiresAt = now.Add(4*time.Hour + 5*time.Minute)
+	recordSale(t, client, batch.SKUID, 2, now.AddDate(0, 0, -7).Add(-time.Hour))
+	recordSale(t, client, batch.SKUID, 6, now.Add(-time.Hour))
+
+	demand, err := actions.ForecastDemand(client.Context(), batch, weather.Context{TrafficMultiplier: 0.55})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if demand.Velocity.HistoricalAvgRate != 0.67 {
+		t.Fatalf("expected the displayed rate to stay rounded, got %+v", demand.Velocity)
+	}
+	if demand.OrganicUnits != 1 {
+		t.Fatalf("expected 1.497 units to round to 1, got %+v", demand)
+	}
+}
+
+func TestForecastSharesDemandBetweenBatches(t *testing.T) {
+	client := tests.New(t)
+	now := travelToAfternoon(t, client)
+	first, beverage := seedBatchWithMenu(t, client)
+	addBatch := func(skuID int64, expiresAt time.Time, status models.StatusInventory) *models.InventoryBatch {
+		batch := models.InventoryBatch{
+			SKUID:        skuID,
+			InitialQty:   14,
+			RemainingQty: 14,
+			UnitCogs:     numeric.FromInt(14000),
+			BakedAt:      now.Add(-8 * time.Hour),
+			ExpiresAt:    expiresAt,
+			Status:       status,
+		}
+		if err := model.Create(client.Context(), &batch); err != nil {
+			t.Fatal(err)
+		}
+		return &batch
+	}
+	second := addBatch(first.SKUID, now.Add(5*time.Hour), models.StatusActive)
+	sameExpiry := addBatch(first.SKUID, now.Add(5*time.Hour), models.StatusActive)
+	addBatch(first.SKUID, now.Add(-time.Hour), models.StatusActive)
+	addBatch(first.SKUID, now.Add(time.Hour), models.StatusCleared)
+	addBatch(beverage.ID, now.Add(time.Hour), models.StatusActive)
+	recordSale(t, client, first.SKUID, 12, now.AddDate(0, 0, -7).Add(-time.Hour))
+	recordSale(t, client, first.SKUID, 12, now.Add(-time.Hour))
+
+	for name, tc := range map[string]struct {
+		batch   *models.InventoryBatch
+		organic int64
+		hold    bool
+	}{
+		"expires first":      {first, 14, true},
+		"expires second":     {second, 6, false},
+		"same expiry, newer": {sameExpiry, 0, false},
+	} {
+		demand, err := actions.ForecastDemand(client.Context(), tc.batch, weather.Context{TrafficMultiplier: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if demand.Velocity.VelocityRatio != 1 {
+			t.Fatalf("expected ratio 1, got %+v", demand.Velocity)
+		}
+		if demand.OrganicUnits != tc.organic || demand.ShouldHold(tc.batch.RemainingQty) != tc.hold {
+			t.Errorf("%s: expected %d units and hold %v, got %+v", name, tc.organic, tc.hold, demand)
+		}
+	}
+}
+
 func TestForecastHoursLeft(t *testing.T) {
 	client := tests.New(t)
 	batch, _ := seedBatchWithMenu(t, client)
@@ -372,6 +463,77 @@ func TestSimulatePricingRejectsInvalidPairs(t *testing.T) {
 	bundle["bundle_sku_id"] = pastry.ID
 	client.PostJSON(simulatePath, bundle).AssertStatus(http.StatusUnprocessableEntity)
 	provider.AssertNothingSent()
+}
+
+func TestSimulatePricingRejectsUnsellableBatches(t *testing.T) {
+	client := newWeatherClient(t, nil)
+	afternoon := travelToAfternoon(t, client)
+	provider := fakeForecast(client, forecast(0))
+	_, _, batch := seedTestMenuAndBatch(t, client.Context())
+
+	for name, tc := range map[string]struct {
+		now, expiresAt time.Time
+		status         models.StatusInventory
+		message        string
+	}{
+		"not active": {afternoon, afternoon.Add(time.Hour), models.StatusCleared, "Batch tidak aktif (status: cleared)."},
+		"expired":    {afternoon, afternoon, models.StatusActive, "Batch sudah kedaluwarsa."},
+		"closed":     {afternoon.Add(6 * time.Hour), afternoon.Add(8 * time.Hour), models.StatusActive, "Toko sudah tutup (pukul 21:00 WIB)."},
+	} {
+		client.TravelTo(tc.now)
+		if err := model.Update(client.Context(), &batch, db.Values{"expires_at": tc.expiresAt, "status": tc.status}); err != nil {
+			t.Fatal(err)
+		}
+
+		resp := client.PostJSON(simulatePath, map[string]any{
+			"batch_id": batch.ID, "strategy_type": "MARKDOWN", "proposed_price": 24000,
+		}).AssertStatus(http.StatusUnprocessableEntity)
+		var body struct {
+			Message string   `json:"message"`
+			Errors  []string `json:"errors"`
+		}
+		if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body.Message == "" || !reflect.DeepEqual(body.Errors, []string{tc.message}) {
+			t.Errorf("%s: expected %q, got %+v", name, tc.message, body)
+		}
+	}
+	provider.AssertNothingSent()
+}
+
+func TestPricesAreCapped(t *testing.T) {
+	client := newWeatherClient(t, nil)
+	travelToAfternoon(t, client)
+	fakeForecast(client, forecast(0))
+	_, _, batch := seedTestMenuAndBatch(t, client.Context())
+	plan := models.AgentActionPlan{BatchID: batch.ID, Status: models.PlanStatusPendingApproval}
+	if err := model.Create(client.Context(), &plan); err != nil {
+		t.Fatal(err)
+	}
+
+	client.PostJSON(simulatePath, map[string]any{
+		"batch_id": batch.ID, "strategy_type": "MARKDOWN", "proposed_price": 1e307,
+	}).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("proposed_price")
+	client.PostJSON(fmt.Sprintf("/api/plans/%d/modify", plan.ID), map[string]any{
+		"strategy_type": "MARKDOWN", "title": "Flash Sale", "proposed_price": 1e307,
+	}).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("proposed_price")
+}
+
+func TestSimulatePricingAllowsHalfPrice(t *testing.T) {
+	client := newWeatherClient(t, nil)
+	travelToAfternoon(t, client)
+	fakeForecast(client, forecast(0))
+	_, beverage, batch := seedTestMenuAndBatch(t, client.Context())
+
+	for strategy, price := range map[string]float64{"MARKDOWN": 16000, "BUNDLE": 28500} {
+		got := simulate(t, client, map[string]any{
+			"batch_id": batch.ID, "strategy_type": strategy, "proposed_price": price, "bundle_sku_id": beverage.ID,
+		})
+		if got.DiscountPct != 50 || !got.GuardrailPass || len(got.GuardrailErrors) != 0 {
+			t.Errorf("%s: expected exactly 50%% to pass, got %+v", strategy, got)
+		}
+	}
 }
 
 func TestSimulatePricingKeepsGuardrailMessages(t *testing.T) {

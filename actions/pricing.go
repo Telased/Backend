@@ -27,6 +27,9 @@ const (
 	bundleFullDiscountPct   = 15.0
 
 	maxDiscountPct = 50.0
+
+	// MaxPriceRp is the largest amount the decimal(12, 2) price columns can store.
+	MaxPriceRp = 9_999_999_999.99
 )
 
 type PlanOption struct {
@@ -73,15 +76,55 @@ func ForecastDemand(ctx context.Context, batch *models.InventoryBatch, w weather
 		return Demand{}, err
 	}
 
+	ahead, err := unitsSoldFirst(ctx, batch, now)
+	if err != nil {
+		return Demand{}, err
+	}
+
 	hoursLeft := sellingHoursLeft(now, batch.ExpiresAt)
-	expected := int64(math.Round(expectedHourlyRate(velocity, w) * hoursLeft))
+	expected := int64(math.Round(expectedHourlyRate(velocity, w)*hoursLeft)) - ahead
 
 	return Demand{
 		Velocity:     velocity,
 		Weather:      w,
 		HoursLeft:    hoursLeft,
-		OrganicUnits: min(batch.RemainingQty, expected),
+		OrganicUnits: min(batch.RemainingQty, max(0, expected)),
 	}, nil
+}
+
+// unitsSoldFirst counts the stock of the same product that the POS sells before this batch.
+func unitsSoldFirst(ctx context.Context, batch *models.InventoryBatch, now time.Time) (int64, error) {
+	units, err := model.Query[models.InventoryBatch]().
+		WhereEq("sku_id", batch.SKUID).
+		WhereNe("id", batch.ID).
+		WhereEq("status", models.StatusActive).
+		WhereGt("expires_at", now).
+		WhereGroup(func(q *model.Builder[models.InventoryBatch]) *model.Builder[models.InventoryBatch] {
+			return q.WhereLt("expires_at", batch.ExpiresAt).
+				OrWhereGroup(func(q *model.Builder[models.InventoryBatch]) *model.Builder[models.InventoryBatch] {
+					return q.WhereEq("expires_at", batch.ExpiresAt).WhereLt("id", batch.ID)
+				})
+		}).
+		Sum[int64](ctx, "remaining_qty")
+	if err != nil {
+		return 0, fmt.Errorf("sum stock sold before batch %d: %w", batch.ID, err)
+	}
+	return units, nil
+}
+
+// SellingProblems explains why a batch can't be sold at now, which must be in the store's time zone.
+func SellingProblems(now time.Time, batch *models.InventoryBatch) []string {
+	var problems []string
+	if batch.Status != models.StatusActive {
+		problems = append(problems, fmt.Sprintf("Batch tidak aktif (status: %s).", batch.Status))
+	}
+	if !batch.ExpiresAt.After(now) {
+		problems = append(problems, "Batch sudah kedaluwarsa.")
+	}
+	if !now.Before(closingTime(now)) {
+		problems = append(problems, fmt.Sprintf("Toko sudah tutup (pukul %d:00 WIB).", storeClosingHour))
+	}
+	return problems
 }
 
 func (d Demand) ShouldHold(remaining int64) bool {
@@ -173,8 +216,12 @@ func simulatePricing(ctx context.Context, batch *models.InventoryBatch, opt Plan
 	}, nil
 }
 
+func closingTime(now time.Time) time.Time {
+	return time.Date(now.Year(), now.Month(), now.Day(), storeClosingHour, 0, 0, 0, now.Location())
+}
+
 func sellingHoursLeft(now, expiresAt time.Time) float64 {
-	end := time.Date(now.Year(), now.Month(), now.Day(), storeClosingHour, 0, 0, 0, now.Location())
+	end := closingTime(now)
 	if expiresAt.Before(end) {
 		end = expiresAt
 	}
@@ -182,14 +229,14 @@ func sellingHoursLeft(now, expiresAt time.Time) float64 {
 }
 
 func expectedHourlyRate(v Velocity, w weather.Context) float64 {
-	// CurrentHourlyRate is rounded for display, which can shift the forecast by a unit...
+	// The displayed rates are rounded, which can shift the forecast by a unit...
 	current := float64(v.TodayUnitsSold) / float64(v.LookbackHours)
-	if w.TrafficMultiplier >= 1 || v.HistoricalAvgRate == 0 {
+	if w.TrafficMultiplier >= 1 || v.UnroundedHistoricalRate == 0 {
 		return current
 	}
 
 	// Today's sales may already be slow because of the rain, so applying both factors would count it twice...
-	return min(current, v.HistoricalAvgRate*w.TrafficMultiplier)
+	return min(current, v.UnroundedHistoricalRate*w.TrafficMultiplier)
 }
 
 func clearanceShare(strategy string, discountPct float64) float64 {
