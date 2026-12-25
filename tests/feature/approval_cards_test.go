@@ -163,6 +163,7 @@ func TestApprovalCardSeparatesStagedAndCurrentValues(t *testing.T) {
 	f.client.Travel(time.Hour)
 	f.update(t, &f.batch, db.Values{"remaining_qty": 5})
 	f.update(t, &f.pastry, db.Values{"active_price": 24000})
+	f.update(t, &f.beverage, db.Values{"active_price": 20000})
 	card := f.approvalCards(t)[0]
 
 	provider.AssertSentCount(1)
@@ -172,7 +173,7 @@ func TestApprovalCardSeparatesStagedAndCurrentValues(t *testing.T) {
 	if card.Risk.UnitsAtRisk != 5 || card.Risk.HoursLeft != 3 || card.Risk.COGSAtRiskRp != 70000 {
 		t.Errorf("expected the current stock at risk, got %+v", card.Risk)
 	}
-	if card.Options[0].PriceChange.From != 24000 || card.Options[1].PriceChange.From != 49000 {
+	if card.Options[0].PriceChange.From != 24000 || card.Options[1].PriceChange.From != 44000 {
 		t.Errorf("expected the current prices, got %+v and %+v", card.Options[0].PriceChange, card.Options[1].PriceChange)
 	}
 	if !reflect.DeepEqual(card.Options[0].Projection, plan.ProposedOptions[0].Projection) {

@@ -156,6 +156,21 @@ func TestDemoScenarioRollsBackPromotions(t *testing.T) {
 	}
 }
 
+func TestDemoScenarioRestoresPricesWithoutAPromotion(t *testing.T) {
+	f := newDemoFixture(t, 15)
+	f.update(t, &f.beverage, db.Values{"active_price": 20000})
+
+	f.reset(t, rainyTuesday)
+
+	beverage, err := model.Find[models.MenuItem](f.client.Context(), f.beverage.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beverage.ActivePrice.Float64() != 25000 {
+		t.Errorf("expected the base price 25000, got %v", beverage.ActivePrice.Float64())
+	}
+}
+
 func TestDemoScenarioLeavesOtherExpiringBatchesToTheRun(t *testing.T) {
 	f := newDemoFixture(t, 15)
 	queued := queuetest.New(f.client)

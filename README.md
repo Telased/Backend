@@ -103,6 +103,7 @@ QUEUE_CONNECTION=database
 
 AI_PROVIDER=gemini
 GEMINI_API_KEY=your-key
+GEMINI_MODEL=gemini-3.5-flash-lite
 
 WEATHER_BASE_URL=https://api.open-meteo.com
 STORE_LATITUDE=-6.5944
@@ -110,6 +111,8 @@ STORE_LONGITUDE=106.7892
 ```
 
 The store location defaults to Bogor. Never commit `.env`.
+
+`gemini-3.5-flash-lite` answered in 4 to 13 seconds per batch when tested. Without `GEMINI_MODEL`, the framework's larger default is used, which took over 20 seconds and often failed with `503 high demand`. The free tier allows 15 requests per minute and one batch needs about 3, so wait a minute between runs.
 
 ### 2. Run Migrations & Seed Demo Data
 
@@ -195,16 +198,16 @@ go run . schedule:list
 
 ## Demo
 
-Run it between 10:00 and 18:00 WIB with all three processes started.
+Run it between 10:00 and 18:00 WIB with `serve` and `queue:work` started. The commands are for PowerShell.
 
 1. Reset to a scenario:
 
-   ```bash
-   curl -X POST http://127.0.0.1:8000/api/demo/reset-scenario \
-     -H "Content-Type: application/json" -d '{"preset":"rainy_tuesday"}'
+   ```powershell
+   $api = "http://127.0.0.1:8000/api"
+   Invoke-RestMethod "$api/demo/reset-scenario" -Method Post -ContentType "application/json" -Body '{"preset":"rainy_tuesday"}'
    ```
 
-2. Start the agent with `curl -X POST http://127.0.0.1:8000/api/agent/runs`, then poll the returned plans.
+2. Start the agent with `Invoke-RestMethod "$api/agent/runs" -Method Post`, then poll the returned plans.
 3. Read `GET /api/approval-cards`, then approve, modify, or reject the plan.
 4. Check the new price in `GET /api/pos/menu`, then undo it with `POST /api/demo/trigger-rollback`.
 
@@ -247,6 +250,8 @@ gofmt -w .
 ```
 
 ### Quick Manual Smoke Test
+
+In Git Bash, macOS, or Linux. Replace `batch_id` with one from the first response:
 
 ```bash
 curl "http://127.0.0.1:8000/api/tools/expiring-batches?hours_ahead=6"
