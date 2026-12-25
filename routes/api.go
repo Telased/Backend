@@ -6,6 +6,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/agentruns"
 	"app/handlers/auditlogs"
 	"app/handlers/demoscenarios"
 	"app/handlers/demoweathers"
@@ -34,6 +35,8 @@ func API(route *routing.Router, cfg *config.Config) {
 		route.Get("/weather-context", weathercontexts.Index)
 		route.Post("/simulate-pricing", pricingsimulations.Store)
 	})
+
+	route.Post("/agent/runs", agentruns.Store)
 
 	route.Prefix("/plans").Group(func(route *routing.Router) {
 		route.Get("/", plans.Index)

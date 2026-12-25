@@ -59,6 +59,9 @@ func Store(r *web.Request) *web.Response {
 			"errors":  guardrail.Messages,
 		}).WithStatus(http.StatusUnprocessableEntity)
 	}
+	if errors.Is(err, actions.ErrBatchBusy) {
+		return web.JSON(map[string]any{"message": err.Error()}).WithStatus(http.StatusConflict)
+	}
 	if err != nil {
 		return web.Fail(err)
 	}

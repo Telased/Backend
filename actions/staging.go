@@ -43,7 +43,8 @@ func (e *GuardrailError) Error() string {
 }
 
 // StagePlan submits options for approval, on a new plan when PlanID is 0 and on that analyzing plan otherwise.
-// It returns a *GuardrailError listing every problem when the options can't be staged.
+// It returns a *GuardrailError listing every problem when the options can't be staged, and ErrBatchBusy when a new
+// plan would compete with the batch's open plan or promo.
 func StagePlan(ctx context.Context, in StageInput) (*models.AgentActionPlan, error) {
 	if len(in.Options) > maxPlanOptions {
 		return nil, &GuardrailError{Messages: []string{fmt.Sprintf("Maksimal %d opsi boleh diajukan.", maxPlanOptions)}}
@@ -59,7 +60,7 @@ func StagePlan(ctx context.Context, in StageInput) (*models.AgentActionPlan, err
 			return nil, fmt.Errorf("lock batch %d: %w", in.BatchID, err)
 		}
 
-		plan, err := planToStage(ctx, in)
+		plan, err := planToStage(ctx, in, &batch)
 		if err != nil {
 			return nil, err
 		}
@@ -179,8 +180,15 @@ func FailPlan(ctx context.Context, planID int64, reason string) error {
 	})
 }
 
-func planToStage(ctx context.Context, in StageInput) (*models.AgentActionPlan, error) {
+func planToStage(ctx context.Context, in StageInput, batch *models.InventoryBatch) (*models.AgentActionPlan, error) {
 	if in.PlanID == 0 {
+		busy, err := batchBusy(ctx, batch)
+		if err != nil {
+			return nil, err
+		}
+		if busy {
+			return nil, ErrBatchBusy
+		}
 		return &models.AgentActionPlan{BatchID: in.BatchID}, nil
 	}
 	return lockAnalyzingPlan(ctx, in.PlanID, in.BatchID)

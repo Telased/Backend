@@ -121,7 +121,7 @@ func SellingProblems(now time.Time, batch *models.InventoryBatch) []string {
 	if !batch.ExpiresAt.After(now) {
 		problems = append(problems, "Batch sudah kedaluwarsa.")
 	}
-	if !now.Before(closingTime(now)) {
+	if storeClosed(now) {
 		problems = append(problems, fmt.Sprintf("Toko sudah tutup (pukul %d:00 WIB).", storeClosingHour))
 	}
 	if batch.RemainingQty <= 0 {
@@ -226,6 +226,10 @@ func simulatePricing(ctx context.Context, batch *models.InventoryBatch, opt Plan
 
 func closingTime(now time.Time) time.Time {
 	return time.Date(now.Year(), now.Month(), now.Day(), storeClosingHour, 0, 0, 0, now.Location())
+}
+
+func storeClosed(now time.Time) bool {
+	return !now.Before(closingTime(now))
 }
 
 func sellingHoursLeft(now, expiresAt time.Time) float64 {

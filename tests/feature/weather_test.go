@@ -42,13 +42,13 @@ var unavailableWeather = weatherResponse{
 	WeatherStatus:     "UNAVAILABLE",
 }
 
-func newWeatherClient(t *testing.T, env map[string]string) *laraveltest.Client {
+func newWeatherClient(t *testing.T, env map[string]string, with ...laraveltest.Option) *laraveltest.Client {
 	t.Helper()
-	return tests.New(t, laraveltest.Env(map[string]string{
+	return tests.New(t, append([]laraveltest.Option{laraveltest.Env(map[string]string{
 		"WEATHER_BASE_URL": "https://weather.test",
 		"STORE_LATITUDE":   "",
 		"STORE_LONGITUDE":  "",
-	}), laraveltest.Env(env))
+	}), laraveltest.Env(env)}, with...)...)
 }
 
 func fakeForecast(client *laraveltest.Client, answer httpclienttest.Answer) *httpclienttest.Fake {

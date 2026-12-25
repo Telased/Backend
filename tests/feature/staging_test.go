@@ -48,7 +48,12 @@ type stagedPlan struct {
 
 func newStagingFixture(t *testing.T, weatherCode int) stagingFixture {
 	t.Helper()
-	client := newWeatherClient(t, nil)
+	return newStagingFixtureWith(t, weatherCode)
+}
+
+func newStagingFixtureWith(t *testing.T, weatherCode int, with ...laraveltest.Option) stagingFixture {
+	t.Helper()
+	client := newWeatherClient(t, nil, with...)
 	now := travelToAfternoon(t, client)
 	fakeForecast(client, forecast(weatherCode))
 	pastry, beverage, batch := seedTestMenuAndBatch(t, client.Context())
@@ -238,10 +243,13 @@ func TestSimulationAgreesWithStaging(t *testing.T) {
 
 			input := f.stageInput(0)
 			input.Options = []actions.PlanOption{bundleAt(44000, f.beverage.ID), stageOption(t, tc.option)}
-			_, err := actions.StagePlan(f.client.Context(), input)
+			plan, err := actions.StagePlan(f.client.Context(), input)
 			if len(tc.errors) == 0 {
 				if err != nil {
-					t.Errorf("stage: expected the option to pass, got %v", err)
+					t.Fatalf("stage: expected the option to pass, got %v", err)
+				}
+				if err := model.Update(f.client.Context(), plan, db.Values{"status": models.PlanStatusRejected}); err != nil {
+					t.Fatal(err)
 				}
 				return
 			}
