@@ -1,5 +1,10 @@
 package weather
 
+const (
+	statusOK          = "OK"
+	statusUnavailable = "UNAVAILABLE"
+)
+
 type Context struct {
 	ConditionCode     int     `json:"condition_code"`
 	Description       string  `json:"description"`
@@ -20,7 +25,7 @@ func observed(code int, precipitationMM, tempC float64, source string) Context {
 		TempC:             tempC,
 		TrafficMultiplier: multiplier,
 		Source:            source,
-		WeatherStatus:     "OK",
+		WeatherStatus:     statusOK,
 	}
 }
 
@@ -29,7 +34,7 @@ func unavailable() Context {
 		Description:       "UNKNOWN",
 		TrafficMultiplier: 1,
 		Source:            "unavailable",
-		WeatherStatus:     "UNAVAILABLE",
+		WeatherStatus:     statusUnavailable,
 	}
 }
 

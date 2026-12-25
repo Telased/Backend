@@ -218,10 +218,33 @@ func TestWeatherSurvivesUnreadableCache(t *testing.T) {
 	provider.AssertSentCount(1)
 }
 
+func TestWeatherIgnoresIncompleteCache(t *testing.T) {
+	for name, cached := range map[string]any{
+		"empty object": map[string]any{},
+		"null":         nil,
+		"unavailable":  map[string]any{"weather_status": "UNAVAILABLE", "traffic_multiplier": 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newWeatherClient(t, nil)
+			provider := fakeForecast(client, forecast(65))
+			if err := cache.Put(client.Context(), storeCacheKey, cached, time.Hour); err != nil {
+				t.Fatal(err)
+			}
+
+			for range 2 {
+				if got := getWeather(t, client, weatherPath); got.Source != "open-meteo" || got.TrafficMultiplier != 0.55 {
+					t.Fatalf("expected live weather, got %+v", got)
+				}
+			}
+			provider.AssertSentCount(1)
+		})
+	}
+}
+
 func TestWeatherSurvivesCacheOutage(t *testing.T) {
 	client := newWeatherClient(t, map[string]string{
 		"CACHE_STORE": "redis",
-		"REDIS_URL":   "redis://127.0.0.1:1",
+		"REDIS_URL":   "redis://127.0.0.1:1?max_retries=-1",
 	})
 	fakeForecast(client, forecast(65))
 

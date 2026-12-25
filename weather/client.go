@@ -60,7 +60,7 @@ func (c *Client) At(ctx context.Context, lat, lng float64) Context {
 	if err != nil {
 		slog.WarnContext(ctx, "The cached weather couldn't be read.", "error", err)
 	}
-	if ok {
+	if ok && cached.WeatherStatus == statusOK {
 		return cached
 	}
 
