@@ -43,6 +43,8 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 			"SESSION_DRIVER":       "memory",
 			"SMS_SENDER":           "log",
 			"WORKFLOW_STORE":       "memory",
+			// Nothing listens there, so a test that forgets the weather fake can't reach Open-Meteo...
+			"WEATHER_BASE_URL": "http://127.0.0.1:1",
 		}),
 		withoutAIProviders,
 		laraveltest.RefreshDatabase,

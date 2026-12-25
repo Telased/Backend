@@ -200,7 +200,7 @@ func cardOption(index int, payload map[string]any, item *models.MenuItem, pairs 
 		if pair, found := pairs[id]; found {
 			option.PairedName = &pair.Name
 			option.PriceChange = &PriceChange{
-				From:          round2(item.BasePrice.Float64() + pair.BasePrice.Float64()),
+				From:          round2(item.ActivePrice.Float64() + pair.ActivePrice.Float64()),
 				To:            option.ProposedPrice,
 				FromIsCurrent: true,
 			}

@@ -162,7 +162,7 @@ func TestApprovalCardSeparatesStagedAndCurrentValues(t *testing.T) {
 
 	f.client.Travel(time.Hour)
 	f.update(t, &f.batch, db.Values{"remaining_qty": 5})
-	f.update(t, &f.pastry, db.Values{"active_price": 30000})
+	f.update(t, &f.pastry, db.Values{"active_price": 24000})
 	card := f.approvalCards(t)[0]
 
 	provider.AssertSentCount(1)
@@ -172,7 +172,7 @@ func TestApprovalCardSeparatesStagedAndCurrentValues(t *testing.T) {
 	if card.Risk.UnitsAtRisk != 5 || card.Risk.HoursLeft != 3 || card.Risk.COGSAtRiskRp != 70000 {
 		t.Errorf("expected the current stock at risk, got %+v", card.Risk)
 	}
-	if card.Options[0].PriceChange.From != 30000 || card.Options[1].PriceChange.From != 57000 {
+	if card.Options[0].PriceChange.From != 24000 || card.Options[1].PriceChange.From != 49000 {
 		t.Errorf("expected the current prices, got %+v and %+v", card.Options[0].PriceChange, card.Options[1].PriceChange)
 	}
 	if !reflect.DeepEqual(card.Options[0].Projection, plan.ProposedOptions[0].Projection) {
@@ -457,6 +457,58 @@ func TestApproveAcceptsPlansStagedWithoutProjections(t *testing.T) {
 		f.assertRefused(t, planChange{"approve", f.decisions(plan.ID)[0].path, map[string]any{}}, http.StatusUnprocessableEntity,
 			"Plan gagal melewati guardrail backend.", "proposed_price wajib diisi dan harus lebih dari 0.")
 	})
+}
+
+func (f stagingFixture) auditLogs(t *testing.T, planID int64, action string) []models.ExecutionAuditLog {
+	t.Helper()
+	logs, err := model.Query[models.ExecutionAuditLog]().
+		WhereEq("plan_id", planID).
+		WhereEq("action_name", action).
+		Get(f.client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return logs
+}
+
+func TestDecisionsAreAudited(t *testing.T) {
+	for i, tc := range []struct {
+		name   string
+		action string
+		status string
+		input  map[string]any
+	}{
+		{"approve", "approve_plan", "approved", map[string]any{"selected_option_index": 1.0}},
+		{"modify", "modify_and_approve_plan", "modified_and_approved", map[string]any{"strategy_type": "MARKDOWN", "proposed_price": 24000.0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newStagingFixture(t, 65)
+			plan := f.stage(t, f.input(f.bundle(), f.markdown()))
+			decision := f.decisions(plan.ID)[i]
+			if tc.name == "approve" {
+				decision.body["selected_option_index"] = 1
+			}
+
+			f.client.PostJSON(decision.path, with(decision.body, "send_promo_webhook", false)).AssertOK()
+
+			logs := f.auditLogs(t, plan.ID, tc.action)
+			if len(logs) != 1 {
+				t.Fatalf("expected one %s log, got %+v", tc.action, logs)
+			}
+			log := logs[0]
+			if log.ActorType != models.ActorHuman || log.BeforeState.V["status"] != "pending_approval" || log.AfterState.V["status"] != tc.status {
+				t.Errorf("expected a human to move the plan from pending_approval to %s, got %+v", tc.status, log)
+			}
+			for field, want := range tc.input {
+				if got := log.ToolInput.V[field]; got != want {
+					t.Errorf("expected %s %v, got %v", field, want, got)
+				}
+			}
+			if sent := f.auditLogs(t, plan.ID, "dispatch_promo_webhook"); len(sent) != 0 {
+				t.Errorf("expected no webhook, got %+v", sent)
+			}
+		})
+	}
 }
 
 func TestModifyStoresTheNewProjection(t *testing.T) {

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"go.laravel.com/ai"
 	"go.laravel.com/config"
 	"go.laravel.com/httpclienttest"
 
+	"app/services"
 	"app/tests"
 )
 
@@ -56,4 +58,17 @@ func TestDeveloperAIKeysNeverReachAProvider(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestForgottenWeatherFakesStayOnThisMachine(t *testing.T) {
+	t.Setenv("WEATHER_BASE_URL", "https://api.open-meteo.com")
+	client := tests.New(t)
+	provider := httpclienttest.New(client).Respond("*", httpclienttest.FailedConnection())
+
+	services.From(client.Context()).Weather.Current(client.Context())
+
+	provider.AssertSent(func(req *httpclienttest.Request) bool {
+		sent, err := url.Parse(req.URL)
+		return err == nil && sent.Hostname() == "127.0.0.1"
+	})
 }

@@ -171,9 +171,9 @@ func TestAgentRunReplacesStaleAnalyses(t *testing.T) {
 	}
 	stale := []models.AgentActionPlan{f.addPlan(t, f.batch.ID, models.PlanStatusAnalyzing), f.addPlan(t, soldOut.ID, models.PlanStatusAnalyzing)}
 
-	f.client.Travel(5 * time.Minute)
+	f.client.Travel(10 * time.Minute)
 	if planIDs := f.startRun(t); len(planIDs) != 0 {
-		t.Errorf("expected an analysis of 5 minutes to continue, got the new plans %v", planIDs)
+		t.Errorf("expected an analysis of 10 minutes to continue, got the new plans %v", planIDs)
 	}
 
 	f.client.Travel(time.Minute)
@@ -184,7 +184,7 @@ func TestAgentRunReplacesStaleAnalyses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if log.ActionName != "agent_run_failed" || log.ToolOutput.V["error"] != "Analisis AI tidak selesai dalam 5 menit." {
+		if log.ActionName != "agent_run_failed" || log.ToolOutput.V["error"] != "Analisis AI tidak selesai dalam 10 menit." {
 			t.Errorf("expected plan %d to time out, got %+v", plan.ID, log)
 		}
 	}
@@ -390,7 +390,7 @@ func TestAgentRunReportsJobsThatCannotBeQueued(t *testing.T) {
 		f.client.AssertDatabaseHas("agent_action_plans", db.Values{"batch_id": batchID, "status": "analyzing"})
 	}
 
-	f.client.Travel(6 * time.Minute)
+	f.client.Travel(11 * time.Minute)
 	f.client.PostJSON(agentRunsPath, nil).AssertStatus(http.StatusInternalServerError)
 	for _, batchID := range []int64{f.batch.ID, second.ID} {
 		f.client.AssertDatabaseHas("agent_action_plans", db.Values{"batch_id": batchID, "status": "failed"})

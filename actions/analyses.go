@@ -16,8 +16,9 @@ import (
 
 const (
 	clearanceWindowHours = 6
-	staleAnalysisAfter   = 5 * time.Minute
-	planLockAttempts     = 3
+	// It includes the time a job waits in the queue...
+	staleAnalysisAfter = 10 * time.Minute
+	planLockAttempts   = 3
 )
 
 var (
