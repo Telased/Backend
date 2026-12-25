@@ -13,6 +13,7 @@ import (
 
 	"app/actions"
 	"app/models"
+	"app/weather"
 )
 
 type Input struct {
@@ -84,22 +85,30 @@ func Store(r *web.Request) *web.Response {
 		}
 
 		qty := int64(8)
-		weather := "CLEAR"
+		condition := "CLEAR"
 		if input.Preset == "rainy_tuesday" {
 			qty = 1
-			weather = "HEAVY_RAIN"
+			condition = "HEAVY_RAIN"
 		}
 
 		tx := models.PosTransaction{
 			SKUID:            croissant.ID,
 			QTY:              qty,
 			UnitPriceSold:    croissant.BasePrice,
-			WeatherCondition: &weather,
+			WeatherCondition: &condition,
 			SoldAt:           now.Add(-time.Hour),
 		}
 		return model.Create(ctx, &tx)
 	})
 	if err != nil {
+		return web.Fail(err)
+	}
+
+	mode := weather.ModeSunny
+	if input.Preset == "rainy_tuesday" {
+		mode = weather.ModeHeavyRain
+	}
+	if err := weather.SetMode(r, mode); err != nil {
 		return web.Fail(err)
 	}
 
