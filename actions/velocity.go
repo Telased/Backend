@@ -11,7 +11,7 @@ import (
 
 const (
 	velocityHistoryWeeks = 8
-	maxLookbackHours     = 12
+	MaxLookbackHours     = 12
 )
 
 type Velocity struct {
@@ -27,8 +27,8 @@ type Velocity struct {
 }
 
 func SalesVelocity(ctx context.Context, skuID int64, lookbackHours int) (Velocity, error) {
-	if lookbackHours < 1 || lookbackHours > maxLookbackHours {
-		return Velocity{}, fmt.Errorf("lookback hours must be between 1 and %d, got %d", maxLookbackHours, lookbackHours)
+	if lookbackHours < 1 || lookbackHours > MaxLookbackHours {
+		return Velocity{}, fmt.Errorf("lookback hours must be between 1 and %d, got %d", MaxLookbackHours, lookbackHours)
 	}
 
 	now, _, err := JakartaNow(ctx)

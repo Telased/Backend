@@ -90,20 +90,72 @@ func StagePlan(ctx context.Context, in StageInput) (*models.AgentActionPlan, err
 	})
 }
 
+// HoldFullPrice closes an analyzing plan without a promo, so the product keeps its regular price.
+func HoldFullPrice(ctx context.Context, planID, batchID int64, reasoning string, d Demand) (*models.AgentActionPlan, error) {
+	weatherSnapshot, err := toJSONValue[map[string]any](d.Weather)
+	if err != nil {
+		return nil, err
+	}
+	velocitySnapshot, err := toJSONValue[map[string]any](d.Velocity)
+	if err != nil {
+		return nil, err
+	}
+
+	return db.TransactionValue(ctx, func(ctx context.Context) (*models.AgentActionPlan, error) {
+		plan, err := lockAnalyzingPlan(ctx, planID, batchID)
+		if err != nil {
+			return nil, err
+		}
+
+		beforeState := db.NewJSON(map[string]any{"status": plan.Status})
+		plan.Status = models.PlanStatusNoAction
+		plan.WeatherSnapshot = db.NewJSON(weatherSnapshot)
+		plan.VelocitySnapshot = db.NewJSON(velocitySnapshot)
+		plan.ReasoningSummary = &reasoning
+		if err := model.Save(ctx, plan); err != nil {
+			return nil, fmt.Errorf("save held plan: %w", err)
+		}
+
+		toolInput := db.NewJSON(map[string]any{
+			"batch_id":          batchID,
+			"weather_snapshot":  weatherSnapshot,
+			"velocity_snapshot": velocitySnapshot,
+			"reasoning_summary": reasoning,
+		})
+		toolOutput := db.NewJSON(map[string]any{"plan_id": plan.ID, "status": plan.Status})
+		afterState := db.NewJSON(map[string]any{"status": plan.Status})
+		if err := model.Create(ctx, &models.ExecutionAuditLog{
+			PlanID:      &plan.ID,
+			ActorType:   models.ActorAgent,
+			ActionName:  "hold_full_price",
+			ToolInput:   &toolInput,
+			ToolOutput:  &toolOutput,
+			BeforeState: &beforeState,
+			AfterState:  &afterState,
+		}); err != nil {
+			return nil, fmt.Errorf("log hold_full_price: %w", err)
+		}
+		return plan, nil
+	})
+}
+
 func planToStage(ctx context.Context, in StageInput) (*models.AgentActionPlan, error) {
 	if in.PlanID == 0 {
 		return &models.AgentActionPlan{BatchID: in.BatchID}, nil
 	}
+	return lockAnalyzingPlan(ctx, in.PlanID, in.BatchID)
+}
 
+func lockAnalyzingPlan(ctx context.Context, planID, batchID int64) (*models.AgentActionPlan, error) {
 	plan, err := model.Query[models.AgentActionPlan]().
-		WhereEq("id", in.PlanID).
+		WhereEq("id", planID).
 		LockForUpdate().
 		First(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("lock plan %d: %w", in.PlanID, err)
+		return nil, fmt.Errorf("lock plan %d: %w", planID, err)
 	}
-	if plan.BatchID != in.BatchID {
-		return nil, fmt.Errorf("plan %d belongs to batch %d, not %d", plan.ID, plan.BatchID, in.BatchID)
+	if plan.BatchID != batchID {
+		return nil, fmt.Errorf("plan %d belongs to batch %d, not %d", plan.ID, plan.BatchID, batchID)
 	}
 	if plan.Status != models.PlanStatusAnalyzing {
 		return nil, ErrPlanNotAnalyzing
