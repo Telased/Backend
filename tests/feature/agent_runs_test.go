@@ -3,6 +3,8 @@ package feature_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,7 +17,9 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/model"
 	"go.laravel.com/numeric"
+	"go.laravel.com/queue"
 	"go.laravel.com/queuetest"
+	"go.laravel.com/schedule"
 
 	"app/actions"
 	"app/commands"
@@ -187,6 +191,111 @@ func TestAgentRunReplacesStaleAnalyses(t *testing.T) {
 	f.client.AssertDatabaseCount("execution_audit_logs", 2)
 }
 
+func (f stagingFixture) addPendingPlan(t *testing.T, batchID int64, revertAt *time.Time) models.AgentActionPlan {
+	t.Helper()
+	plan := models.AgentActionPlan{BatchID: batchID, Status: models.PlanStatusPendingApproval, RevertAt: revertAt}
+	if err := model.Create(f.client.Context(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func (f stagingFixture) assertExpired(t *testing.T, plan models.AgentActionPlan) {
+	t.Helper()
+	f.client.AssertDatabaseHas("agent_action_plans", db.Values{"id": plan.ID, "status": "failed"})
+	log, err := model.Query[models.ExecutionAuditLog]().WhereEq("plan_id", plan.ID).First(f.client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log.ActorType != "system_scheduler" || log.ActionName != "plan_expired" ||
+		log.ToolOutput.V["error"] != "Plan tidak diputuskan sebelum waktu promonya berakhir." ||
+		log.BeforeState.V["status"] != "pending_approval" || log.AfterState.V["status"] != "failed" {
+		t.Errorf("expected plan %d to expire, got %+v", plan.ID, log)
+	}
+}
+
+func TestStalePlansAreClosedAfterClosing(t *testing.T) {
+	f := newStagingFixture(t, 65)
+	closing := f.now.Add(6 * time.Hour)
+	later := closing.Add(time.Hour)
+	analyzing := f.addPlan(t, f.batch.ID, models.PlanStatusAnalyzing)
+	expired := f.addPendingPlan(t, f.batch.ID, &closing)
+	open := []models.AgentActionPlan{f.addPendingPlan(t, f.batch.ID, &later), f.addPendingPlan(t, f.batch.ID, nil)}
+
+	f.client.TravelTo(closing)
+	for range 2 {
+		if err := actions.CloseStalePlans(f.client.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f.assertExpired(t, expired)
+	f.client.AssertDatabaseHas("agent_action_plans", db.Values{"id": analyzing.ID, "status": "failed"})
+	f.client.AssertDatabaseHas("execution_audit_logs", db.Values{"plan_id": analyzing.ID, "action_name": "agent_run_failed"})
+	for _, plan := range open {
+		f.client.AssertDatabaseHas("agent_action_plans", db.Values{"id": plan.ID, "status": "pending_approval"})
+	}
+	f.client.AssertDatabaseCount("execution_audit_logs", 2)
+}
+
+func TestExpiredPlansDoNotBlockTheirBatch(t *testing.T) {
+	t.Run("agent run", func(t *testing.T) {
+		f := newStagingFixture(t, 65)
+		queued := queuetest.New(f.client)
+		expired := f.addPendingPlan(t, f.batch.ID, &f.now)
+
+		assertAnalyzed(t, f, queued, f.startRun(t), f.batch.ID)
+		f.assertExpired(t, expired)
+	})
+	t.Run("staging", func(t *testing.T) {
+		f := newStagingFixture(t, 65)
+		expired := f.addPendingPlan(t, f.batch.ID, &f.now)
+		other := f.addPendingPlan(t, f.addBatch(t, f.beverage.ID, f.now.Add(time.Hour)).ID, &f.now)
+
+		plan := f.stage(t, f.input(f.bundle(), f.markdown()))
+
+		f.assertExpired(t, expired)
+		f.client.AssertDatabaseHas("agent_action_plans", db.Values{"id": other.ID, "status": "pending_approval"})
+		f.client.AssertDatabaseHas("agent_action_plans", db.Values{"id": plan.ID, "status": "pending_approval"})
+	})
+}
+
+func TestScheduleRunsClearanceTwiceADay(t *testing.T) {
+	f := newStagingFixture(t, 65)
+	s := schedule.New(schedule.Config{})
+	commands.Schedule(f.client.Context(), s)
+
+	nextRun := func(name string, after time.Time) string {
+		tasks, err := s.List(f.client.Context(), after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, task := range tasks {
+			if task.Name == name {
+				return task.Next.Format(time.RFC3339)
+			}
+		}
+		t.Fatalf("expected a scheduled task named %s", name)
+		return ""
+	}
+
+	midnight := time.Date(2026, time.December, 25, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		after time.Time
+		want  string
+	}{
+		{"clearance-analysis", midnight, "2026-12-25T08:00:00Z"},
+		{"clearance-analysis", midnight.Add(8 * time.Hour), "2026-12-25T10:00:00Z"},
+		{"clearance-analysis", midnight.Add(10 * time.Hour), "2026-12-26T08:00:00Z"},
+		{"close-stale-plans", midnight, "2026-12-25T00:01:00Z"},
+	} {
+		if got := nextRun(tc.name, tc.after); got != tc.want {
+			t.Errorf("expected %s after %v at %s, got %s", tc.name, tc.after, tc.want, got)
+		}
+	}
+}
+
 func TestAgentRunIsRefusedAfterClosing(t *testing.T) {
 	f := newStagingFixture(t, 65)
 	queued := queuetest.New(f.client)
@@ -285,6 +394,39 @@ func TestAgentRunReportsJobsThatCannotBeQueued(t *testing.T) {
 	f.client.PostJSON(agentRunsPath, nil).AssertStatus(http.StatusInternalServerError)
 	for _, batchID := range []int64{f.batch.ID, second.ID} {
 		f.client.AssertDatabaseHas("agent_action_plans", db.Values{"batch_id": batchID, "status": "failed"})
+	}
+}
+
+type failingOnceQueue struct {
+	queue.Driver
+	failed bool
+	pushed []string
+}
+
+func (q *failingOnceQueue) Push(_ context.Context, _ string, payload []byte, _ time.Duration) error {
+	if !q.failed {
+		q.failed = true
+		return errors.New("the queue is down")
+	}
+	q.pushed = append(q.pushed, string(payload))
+	return nil
+}
+
+func TestAgentRunQueuesTheOtherPlansWhenOnePushFails(t *testing.T) {
+	jobQueue := &failingOnceQueue{}
+	f := newStagingFixtureWith(t, 65, laraveltest.Queue("flaky"), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.QueueConnections = map[string]queue.Connection{"flaky": {Driver: jobQueue}}
+	}))
+	second := f.addBatch(t, f.beverage.ID, f.now.Add(5*time.Hour))
+
+	f.client.PostJSON(agentRunsPath, nil).AssertStatus(http.StatusInternalServerError)
+
+	plan, err := model.Query[models.AgentActionPlan]().WhereEq("batch_id", second.ID).First(f.client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobQueue.pushed) != 1 || !strings.Contains(jobQueue.pushed[0], fmt.Sprintf(`"PlanID":%d`, plan.ID)) {
+		t.Errorf("expected one job for plan %d, got %q", plan.ID, jobQueue.pushed)
 	}
 }
 

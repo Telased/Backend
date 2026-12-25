@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 
@@ -16,7 +17,7 @@ import (
 const (
 	clearanceWindowHours = 6
 	staleAnalysisAfter   = 5 * time.Minute
-	openAnalysesAttempts = 3
+	planLockAttempts     = 3
 )
 
 var (
@@ -25,7 +26,7 @@ var (
 )
 
 // OpenAnalyses creates an analyzing plan for every batch that expires soon and isn't busy, soonest first,
-// after failing the analyses that never finished. It returns ErrStoreClosed after closing time.
+// after closing stale plans. It returns ErrStoreClosed after closing time.
 func OpenAnalyses(ctx context.Context) ([]int64, error) {
 	now, _, err := JakartaNow(ctx)
 	if err != nil {
@@ -34,37 +35,25 @@ func OpenAnalyses(ctx context.Context) ([]int64, error) {
 	if storeClosed(now) {
 		return nil, ErrStoreClosed
 	}
+	if err := CloseStalePlans(ctx); err != nil {
+		return nil, err
+	}
 
 	expiring, err := ExpiringBatches(ctx, clearanceWindowHours)
 	if err != nil {
 		return nil, err
 	}
-	stale, err := model.Query[models.AgentActionPlan]().
-		WhereEq("status", models.PlanStatusAnalyzing).
-		WhereLt("created_at", now.Add(-staleAnalysisAfter)).
-		OrderBy("id").
-		Get(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("query stale analyses: %w", err)
-	}
-
-	batchIDs := make([]int64, 0, len(expiring)+len(stale))
-	for _, batch := range expiring {
-		batchIDs = append(batchIDs, batch.BatchID)
-	}
-	for _, plan := range stale {
-		batchIDs = append(batchIDs, plan.BatchID)
-	}
-	if len(batchIDs) == 0 {
+	if len(expiring) == 0 {
 		return []int64{}, nil
 	}
+	batchIDs := make([]int64, len(expiring))
+	for i, batch := range expiring {
+		batchIDs[i] = batch.BatchID
+	}
 
-	return db.TransactionValueWithAttempts(ctx, openAnalysesAttempts, func(ctx context.Context) ([]int64, error) {
+	return db.TransactionValueWithAttempts(ctx, planLockAttempts, func(ctx context.Context) ([]int64, error) {
 		batches, err := lockBatches(ctx, batchIDs)
 		if err != nil {
-			return nil, err
-		}
-		if err := failStaleAnalyses(ctx, stale); err != nil {
 			return nil, err
 		}
 
@@ -92,6 +81,79 @@ func OpenAnalyses(ctx context.Context) ([]int64, error) {
 	})
 }
 
+// CloseStalePlans fails the analyses that never finished and the plans that nobody decided before their promo's end.
+func CloseStalePlans(ctx context.Context) error {
+	now := date.Now(ctx)
+	stale, err := stalePlans(now).Get(ctx)
+	if err != nil {
+		return fmt.Errorf("query stale plans: %w", err)
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	batchIDs := make([]int64, len(stale))
+	for i, plan := range stale {
+		batchIDs[i] = plan.BatchID
+	}
+
+	return db.TransactionWithAttempts(ctx, planLockAttempts, func(ctx context.Context) error {
+		if _, err := lockBatches(ctx, batchIDs); err != nil {
+			return err
+		}
+		return closePlans(ctx, now, stale)
+	})
+}
+
+// closeStalePlansOf does the same for one batch, which must be locked.
+func closeStalePlansOf(ctx context.Context, batchID int64) error {
+	now := date.Now(ctx)
+	stale, err := stalePlans(now).WhereEq("batch_id", batchID).Get(ctx)
+	if err != nil {
+		return fmt.Errorf("query stale plans of batch %d: %w", batchID, err)
+	}
+	return closePlans(ctx, now, stale)
+}
+
+func stalePlans(now time.Time) *model.Builder[models.AgentActionPlan] {
+	type plans = model.Builder[models.AgentActionPlan]
+	return model.Query[models.AgentActionPlan]().
+		WhereGroup(func(q *plans) *plans {
+			return q.
+				WhereGroup(func(q *plans) *plans {
+					return q.WhereEq("status", models.PlanStatusAnalyzing).WhereLt("created_at", now.Add(-staleAnalysisAfter))
+				}).
+				OrWhereGroup(func(q *plans) *plans {
+					return q.WhereEq("status", models.PlanStatusPendingApproval).WhereLe("revert_at", now)
+				})
+		}).
+		OrderBy("id")
+}
+
+// closePlans skips plans that were decided since they were read.
+func closePlans(ctx context.Context, now time.Time, stale []models.AgentActionPlan) error {
+	for _, candidate := range stale {
+		plan, err := lockPlan(ctx, candidate.ID)
+		if err != nil {
+			return err
+		}
+		switch {
+		case plan.Status == models.PlanStatusAnalyzing:
+			reason := fmt.Sprintf("Analisis AI tidak selesai dalam %d menit.", int(staleAnalysisAfter.Minutes()))
+			err = failLockedPlan(ctx, plan, models.ActorAgent, "agent_run_failed", reason)
+		case plan.Status == models.PlanStatusPendingApproval && promoEnded(now, plan):
+			err = failLockedPlan(ctx, plan, models.ActorSystemScheduler, "plan_expired", "Plan tidak diputuskan sebelum waktu promonya berakhir.")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func promoEnded(now time.Time, plan *models.AgentActionPlan) bool {
+	return plan.RevertAt != nil && !plan.RevertAt.After(now)
+}
+
 // lockBatches must run the transaction's first query: MySQL fixes what plain reads see at the first of them,
 // so an earlier read would hide plans that another transaction committed while this one waited for the locks.
 func lockBatches(ctx context.Context, ids []int64) ([]models.InventoryBatch, error) {
@@ -104,16 +166,6 @@ func lockBatches(ctx context.Context, ids []int64) ([]models.InventoryBatch, err
 		return nil, fmt.Errorf("lock batches: %w", err)
 	}
 	return batches, nil
-}
-
-func failStaleAnalyses(ctx context.Context, plans []models.AgentActionPlan) error {
-	reason := fmt.Sprintf("Analisis AI tidak selesai dalam %d menit.", int(staleAnalysisAfter.Minutes()))
-	for _, plan := range plans {
-		if err := FailPlan(ctx, plan.ID, reason); err != nil && !errors.Is(err, ErrPlanNotAnalyzing) {
-			return err
-		}
-	}
-	return nil
 }
 
 // batchBusy reports whether a locked batch already has an open plan or a promo. A markdown sets the price of the

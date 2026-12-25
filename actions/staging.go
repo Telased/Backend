@@ -148,40 +148,43 @@ func HoldFullPrice(ctx context.Context, planID, batchID int64, reasoning string,
 // FailPlan closes an analyzing plan that got no decision. It returns ErrPlanNotAnalyzing when the plan has one.
 func FailPlan(ctx context.Context, planID int64, reason string) error {
 	return db.Transaction(ctx, func(ctx context.Context) error {
-		plan, err := model.Query[models.AgentActionPlan]().
-			WhereEq("id", planID).
-			LockForUpdate().
-			First(ctx)
+		plan, err := lockPlan(ctx, planID)
 		if err != nil {
-			return fmt.Errorf("lock plan %d: %w", planID, err)
+			return err
 		}
 		if plan.Status != models.PlanStatusAnalyzing {
 			return ErrPlanNotAnalyzing
 		}
-
-		beforeState := db.NewJSON(map[string]any{"status": plan.Status})
-		if err := model.Update(ctx, &plan, db.Values{"status": models.PlanStatusFailed}); err != nil {
-			return fmt.Errorf("save failed plan: %w", err)
-		}
-
-		toolOutput := db.NewJSON(map[string]any{"error": reason})
-		afterState := db.NewJSON(map[string]any{"status": models.PlanStatusFailed})
-		if err := model.Create(ctx, &models.ExecutionAuditLog{
-			PlanID:      &plan.ID,
-			ActorType:   models.ActorAgent,
-			ActionName:  "agent_run_failed",
-			ToolOutput:  &toolOutput,
-			BeforeState: &beforeState,
-			AfterState:  &afterState,
-		}); err != nil {
-			return fmt.Errorf("log agent_run_failed: %w", err)
-		}
-		return nil
+		return failLockedPlan(ctx, plan, models.ActorAgent, "agent_run_failed", reason)
 	})
+}
+
+func failLockedPlan(ctx context.Context, plan *models.AgentActionPlan, actor models.ActorType, action, reason string) error {
+	beforeState := db.NewJSON(map[string]any{"status": plan.Status})
+	if err := model.Update(ctx, plan, db.Values{"status": models.PlanStatusFailed}); err != nil {
+		return fmt.Errorf("save failed plan: %w", err)
+	}
+
+	toolOutput := db.NewJSON(map[string]any{"error": reason})
+	afterState := db.NewJSON(map[string]any{"status": models.PlanStatusFailed})
+	if err := model.Create(ctx, &models.ExecutionAuditLog{
+		PlanID:      &plan.ID,
+		ActorType:   actor,
+		ActionName:  action,
+		ToolOutput:  &toolOutput,
+		BeforeState: &beforeState,
+		AfterState:  &afterState,
+	}); err != nil {
+		return fmt.Errorf("log %s: %w", action, err)
+	}
+	return nil
 }
 
 func planToStage(ctx context.Context, in StageInput, batch *models.InventoryBatch) (*models.AgentActionPlan, error) {
 	if in.PlanID == 0 {
+		if err := closeStalePlansOf(ctx, batch.ID); err != nil {
+			return nil, err
+		}
 		busy, err := batchBusy(ctx, batch)
 		if err != nil {
 			return nil, err
@@ -195,18 +198,26 @@ func planToStage(ctx context.Context, in StageInput, batch *models.InventoryBatc
 }
 
 func lockAnalyzingPlan(ctx context.Context, planID, batchID int64) (*models.AgentActionPlan, error) {
-	plan, err := model.Query[models.AgentActionPlan]().
-		WhereEq("id", planID).
-		LockForUpdate().
-		First(ctx)
+	plan, err := lockPlan(ctx, planID)
 	if err != nil {
-		return nil, fmt.Errorf("lock plan %d: %w", planID, err)
+		return nil, err
 	}
 	if plan.BatchID != batchID {
 		return nil, fmt.Errorf("plan %d belongs to batch %d, not %d", plan.ID, plan.BatchID, batchID)
 	}
 	if plan.Status != models.PlanStatusAnalyzing {
 		return nil, ErrPlanNotAnalyzing
+	}
+	return plan, nil
+}
+
+func lockPlan(ctx context.Context, planID int64) (*models.AgentActionPlan, error) {
+	plan, err := model.Query[models.AgentActionPlan]().
+		WhereEq("id", planID).
+		LockForUpdate().
+		First(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("lock plan %d: %w", planID, err)
 	}
 	return &plan, nil
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"go.laravel.com/queue"
@@ -23,13 +22,8 @@ func (AnalyzeBatch) JobOptions() queue.Options {
 		// A second attempt would pay for the same analysis again...
 		Tries: 1,
 		// The agent stops itself after 45 seconds, and then still has to save the outcome...
-		Timeout:   75 * time.Second,
-		UniqueFor: time.Hour,
+		Timeout: 75 * time.Second,
 	}
-}
-
-func (j AnalyzeBatch) UniqueID() string {
-	return strconv.FormatInt(j.PlanID, 10)
 }
 
 func (j AnalyzeBatch) Handle(ctx context.Context) error {
@@ -46,7 +40,7 @@ func (j AnalyzeBatch) Failed(ctx context.Context, _ error) error {
 }
 
 // DispatchClearance queues an analysis for every batch that needs one. Plans whose job couldn't be queued stay
-// analyzing until a later call fails them as stale.
+// analyzing until CloseStalePlans fails them.
 func DispatchClearance(ctx context.Context) (planIDs []int64, err error) {
 	planIDs, err = actions.OpenAnalyses(ctx)
 	if err != nil {

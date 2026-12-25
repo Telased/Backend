@@ -19,6 +19,8 @@ func Schedule(ctx context.Context, s *schedule.Schedule) {
 		return err
 	}).EveryMinute()
 
+	s.Call("close-stale-plans", actions.CloseStalePlans).EveryMinute()
+
 	// 15:00 and 17:00 WIB, because the scheduler uses UTC...
 	s.Call("clearance-analysis", RunScheduledClearance).TwiceDaily(8, 10)
 }
