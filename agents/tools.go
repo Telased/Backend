@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -158,10 +159,10 @@ func clearanceTools(planID, batchID int64) []ai.Tool {
 			"Project the result of one offer for the analyzed batch, without saving anything. net_margin_recovery_rp is the gain in rupiah over doing nothing. When hold_required is true, staging is refused and the price must be held. A rejected offer returns every problem to fix.",
 			c.simulate),
 		// StagePlan and HoldFullPrice log their own success, in the transaction that saves the decision...
-		ai.Function("stage_action_plan",
+		newTool("stage_action_plan",
 			"Submit the options for the manager's approval and finish the analysis. Nothing changes in the store until the manager approves. If it is rejected, fix every listed problem and submit again. When the batch is sold out or expired, the store is closed, or a hold is required, use hold_full_price instead.",
 			auditedFailures(planID, "stage_action_plan", c.stage)),
-		ai.Function("hold_full_price",
+		newTool("hold_full_price",
 			"Decide to keep the regular price without a promo, and finish the analysis. Use it when the product sells well enough by itself, and also when the batch is sold out or expired, or the store is closed.",
 			auditedFailures(planID, "hold_full_price", c.hold)),
 	}
@@ -433,7 +434,33 @@ func valueOr[T any](value *T, fallback T) T {
 }
 
 func auditedTool[In, Out any](planID int64, name, description string, fn toolFunc[In, Out]) ai.Tool {
-	return ai.Function(name, description, audited(planID, name, fn))
+	return newTool(name, description, audited(planID, name, fn))
+}
+
+// newTool accepts null for optional arguments, which strict providers make the model send instead of leaving them out.
+func newTool[In, Out any](name, description string, fn toolFunc[In, Out]) ai.Tool {
+	tool := ai.Function(name, description, fn)
+	schema := tool.Spec().Schema
+	allowNullForOptional(schema.Raw)
+	return tool.WithSchema(schema)
+}
+
+func allowNullForOptional(node map[string]any) {
+	required, _ := node["required"].([]string)
+	properties, _ := node["properties"].(map[string]any)
+	for name, value := range properties {
+		property, ok := value.(map[string]any)
+		if !ok {
+			continue
+		}
+		if kind, ok := property["type"].(string); ok && !slices.Contains(required, name) {
+			property["type"] = []any{kind, "null"}
+		}
+		allowNullForOptional(property)
+	}
+	if items, ok := node["items"].(map[string]any); ok {
+		allowNullForOptional(items)
+	}
 }
 
 // audited logs every call of fn, and fails calls that can't be logged.

@@ -43,9 +43,9 @@ type toolResult struct {
 	Error  string
 }
 
-func newFixture(t *testing.T) fixture {
+func newFixture(t *testing.T, with ...laraveltest.Option) fixture {
 	t.Helper()
-	client := tests.New(t)
+	client := tests.New(t, with...)
 	httpclienttest.New(client).PreventStrayRequests()
 	loc, err := time.LoadLocation("Asia/Jakarta")
 	if err != nil {
@@ -396,6 +396,33 @@ func TestAgentToolAlwaysShowsTheAnalyzedBatch(t *testing.T) {
 func jsonOf(id int64) string {
 	encoded, _ := json.Marshal(id)
 	return string(encoded)
+}
+
+func TestAgentToolAcceptsNullForOptionalArguments(t *testing.T) {
+	f := newFixture(t)
+	stage := f.stageInput(24000)
+	markdown := stage["options"].([]map[string]any)[1]
+	markdown["paired_sku_id"], markdown["promo_message"] = nil, nil
+
+	for i, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"get_expiring_batches", map[string]any{"hours_ahead": nil}},
+		{"get_sales_velocity", map[string]any{"sku_id": f.pastry.ID, "lookback_hours": nil}},
+		{"get_high_margin_pairings", map[string]any{"category": "beverages", "min_margin_pct": nil}},
+		{"simulate_pricing_plan", map[string]any{"strategy_type": "MARKDOWN", "proposed_price": 24000, "paired_sku_id": nil}},
+		{"stage_action_plan", stage},
+	} {
+		if got := f.call(tc.tool, tc.args); got.Error != "" {
+			t.Errorf("%s: expected null to mean left out, got %q", tc.tool, got.Error)
+		}
+		f.assertLogged(i+1, tc.tool, nil)
+	}
+
+	if got := f.call("simulate_pricing_plan", map[string]any{"strategy_type": "MARKDOWN", "proposed_price": nil}); got.Error == "" {
+		t.Error("expected null to stay invalid for a required argument")
+	}
 }
 
 func TestAgentToolReadLimits(t *testing.T) {
