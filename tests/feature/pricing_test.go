@@ -42,11 +42,11 @@ type simulationResponse struct {
 }
 
 func markdownAt(price float64) actions.PlanOption {
-	return actions.PlanOption{StrategyType: "MARKDOWN", ProposedPrice: price}
+	return actions.PlanOption{StrategyType: "MARKDOWN", Title: "Flash Sale", ProposedPrice: price}
 }
 
 func bundleAt(price float64, pairedSKUID int64) actions.PlanOption {
-	return actions.PlanOption{StrategyType: "BUNDLE", ProposedPrice: price, PairedSKUID: &pairedSKUID}
+	return actions.PlanOption{StrategyType: "BUNDLE", Title: "Paket Hujan", ProposedPrice: price, PairedSKUID: &pairedSKUID}
 }
 
 func seedBatchWithMenu(t *testing.T, client *laraveltest.Client) (*models.InventoryBatch, models.MenuItem) {

@@ -18,6 +18,7 @@ import (
 
 const (
 	minPlanOptions        = 2
+	maxPlanOptions        = 5
 	maxTitleLength        = 150
 	maxPromoMessageLength = 500
 )
@@ -44,6 +45,10 @@ func (e *GuardrailError) Error() string {
 // StagePlan submits options for approval, on a new plan when PlanID is 0 and on that analyzing plan otherwise.
 // It returns a *GuardrailError listing every problem when the options can't be staged.
 func StagePlan(ctx context.Context, in StageInput) (*models.AgentActionPlan, error) {
+	if len(in.Options) > maxPlanOptions {
+		return nil, &GuardrailError{Messages: []string{fmt.Sprintf("Maksimal %d opsi boleh diajukan.", maxPlanOptions)}}
+	}
+
 	return db.TransactionValue(ctx, func(ctx context.Context) (*models.AgentActionPlan, error) {
 		batch, err := model.Query[models.InventoryBatch]().
 			With("menu_item").
@@ -186,9 +191,7 @@ func (o PlanOption) sameOffer(other PlanOption) bool {
 
 func stagingProblems(ctx context.Context, now time.Time, batch *models.InventoryBatch, in StageInput, options []PlanOption) ([]string, error) {
 	problems := SellingProblems(now, batch)
-	if batch.RemainingQty <= 0 {
-		problems = append(problems, "Stok batch sudah habis.")
-	} else if in.Demand.ShouldHold(batch.RemainingQty) {
+	if batch.RemainingQty > 0 && in.Demand.ShouldHold(batch.RemainingQty) {
 		problems = append(problems, "Produk masih laku dan stok diproyeksikan habis dengan harga normal: wajib Hold Full Price.")
 	}
 	if in.RevertAt != nil && !in.RevertAt.After(now) {
@@ -202,6 +205,9 @@ func stagingProblems(ctx context.Context, now time.Time, batch *models.Inventory
 		messages, err := ValidateGuardrails(ctx, batch, guardrailPayload(option))
 		if err != nil {
 			return nil, err
+		}
+		if option.Title == "" {
+			messages = append(messages, "title wajib diisi.")
 		}
 		if utf8.RuneCountInString(option.Title) > maxTitleLength {
 			messages = append(messages, fmt.Sprintf("title maksimal %d karakter.", maxTitleLength))

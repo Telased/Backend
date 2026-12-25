@@ -124,6 +124,9 @@ func SellingProblems(now time.Time, batch *models.InventoryBatch) []string {
 	if !now.Before(closingTime(now)) {
 		problems = append(problems, fmt.Sprintf("Toko sudah tutup (pukul %d:00 WIB).", storeClosingHour))
 	}
+	if batch.RemainingQty <= 0 {
+		problems = append(problems, "Stok batch sudah habis.")
+	}
 	return problems
 }
 

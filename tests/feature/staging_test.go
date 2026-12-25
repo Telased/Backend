@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +131,14 @@ func TestStageRejectsBrokenOptions(t *testing.T) {
 		"one option": {
 			[]map[string]any{f.markdown()},
 			[]string{"Minimal 2 opsi harus diajukan."},
+		},
+		"too many options": {
+			slices.Repeat([]map[string]any{with(f.markdown(), "proposed_price", nil)}, 6),
+			[]string{"Maksimal 5 opsi boleh diajukan."},
+		},
+		"blank title": {
+			[]map[string]any{with(f.bundle(), "title", nil), with(f.markdown(), "title", " \n")},
+			[]string{"Opsi #1: title wajib diisi.", "Opsi #2: title wajib diisi."},
 		},
 		"no price": {
 			[]map[string]any{f.bundle(), with(f.markdown(), "proposed_price", nil)},
@@ -284,6 +293,18 @@ func TestStageRejectsUnsellableBatches(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.assertRejected(t, f.input(f.bundle(), f.markdown()), tc.err)
+
+			resp := f.client.PostJSON(simulatePath, map[string]any{"batch_id": f.batch.ID, "strategy_type": "MARKDOWN", "proposed_price": 24000}).
+				AssertStatus(http.StatusUnprocessableEntity)
+			var body struct {
+				Errors []string `json:"errors"`
+			}
+			if err := json.Unmarshal([]byte(resp.Body), &body); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(body.Errors, []string{tc.err}) {
+				t.Errorf("simulate: expected %q, got %q", tc.err, body.Errors)
+			}
 		})
 	}
 }
@@ -519,6 +540,47 @@ func TestStagePlanLeavesPlanAnalyzingOnRejection(t *testing.T) {
 
 	f.client.AssertDatabaseHas("agent_action_plans", db.Values{"id": plan.ID, "status": "analyzing"})
 	f.client.AssertDatabaseCount("execution_audit_logs", 0)
+}
+
+func TestStagePlanLimitsOptionsBeforeLocking(t *testing.T) {
+	f := newStagingFixture(t, 0)
+
+	input := f.stageInput(0)
+	input.Options = []actions.PlanOption{markdownAt(24000), markdownAt(25000), markdownAt(26000), markdownAt(27000), markdownAt(28000)}
+	if _, err := actions.StagePlan(f.client.Context(), input); err != nil {
+		t.Errorf("expected five options to be accepted, got %v", err)
+	}
+
+	input.Options = append(input.Options, markdownAt(29000))
+	input.BatchID = -1
+	_, err := actions.StagePlan(f.client.Context(), input)
+	guardrail, ok := errors.AsType[*actions.GuardrailError](err)
+	if want := []string{"Maksimal 5 opsi boleh diajukan."}; !ok || !reflect.DeepEqual(guardrail.Messages, want) {
+		t.Errorf("expected %q before the batch is read, got %v", want, err)
+	}
+}
+
+func TestStagePlanAcceptsSamePriceBundlesWithDifferentPartners(t *testing.T) {
+	f := newStagingFixture(t, 0)
+	other := models.MenuItem{
+		SKUCode: "BEV-OTHER", Name: "Iced Latte", Category: models.CategoryBeverages,
+		BasePrice: f.beverage.BasePrice, ActivePrice: f.beverage.ActivePrice, UnitCOGS: f.beverage.UnitCOGS,
+	}
+	if err := model.Create(f.client.Context(), &other); err != nil {
+		t.Fatal(err)
+	}
+
+	input := f.stageInput(0)
+	input.Options = []actions.PlanOption{bundleAt(45000, f.beverage.ID), bundleAt(45000, other.ID)}
+	plan, err := actions.StagePlan(f.client.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []int64{f.beverage.ID, other.ID} {
+		if got := plan.ProposedOptions.V[i]["paired_sku_id"]; got != float64(want) {
+			t.Errorf("option %d: expected the partner %d, got %v", i+1, want, got)
+		}
+	}
 }
 
 func TestStagePlanRejectsPlanOfAnotherBatch(t *testing.T) {

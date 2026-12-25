@@ -250,6 +250,10 @@ func TestAgentToolStagesOnce(t *testing.T) {
 	}
 	f.assertLogged(3, "stage_action_plan", nil)
 	plan := f.client.Find[models.AgentActionPlan](f.plan.ID)
+	bundle := plan.ProposedOptions.V[0]
+	if bundle["title"] != "Paket Hujan" || bundle["promo_message"] != "Croissant dan kopi!" || plan.ProposedOptions.V[1]["title"] != "Flash Sale" {
+		t.Errorf("expected the titles and message to be saved, got %v", plan.ProposedOptions.V)
+	}
 	if plan.WeatherSnapshot.V["description"] != "HEAVY_RAIN" || plan.VelocitySnapshot.V["sku_id"] != float64(f.pastry.ID) {
 		t.Errorf("expected measured snapshots, got %v and %v", plan.WeatherSnapshot.V, plan.VelocitySnapshot.V)
 	}
@@ -302,18 +306,53 @@ func TestAgentToolHoldsOnce(t *testing.T) {
 	f.assertFailed(f.call("stage_action_plan", f.stageInput(24000)), decided, 4, "stage_action_plan")
 }
 
+func TestAgentToolReasoningLimit(t *testing.T) {
+	f := newFixture(t)
+	tooLong := strings.Repeat("é", 1001)
+	stage := f.stageInput(24000)
+	stage["reasoning_summary"] = tooLong
+
+	const want = "reasoning_summary maksimal 1000 karakter."
+	f.assertFailed(f.call("stage_action_plan", stage), want, 1, "stage_action_plan")
+	f.assertFailed(f.call("hold_full_price", map[string]any{"reasoning_summary": tooLong}), want, 2, "hold_full_price")
+
+	stage["reasoning_summary"] = tooLong[len("é"):]
+	if got := f.call("stage_action_plan", stage); got.Output["status"] != "pending_approval" {
+		t.Errorf("expected 1000 characters to be accepted, got %+v", got)
+	}
+}
+
+func TestAgentToolHoldsUnsellableBatches(t *testing.T) {
+	f := newFixture(t)
+	if err := model.Update(f.client.Context(), &f.batch, db.Values{"remaining_qty": 0}); err != nil {
+		t.Fatal(err)
+	}
+	f.client.TravelTo(f.now.Add(7 * time.Hour))
+
+	f.assertFailed(f.call("simulate_pricing_plan", map[string]any{"strategy_type": "MARKDOWN", "proposed_price": 24000}),
+		"Batch sudah kedaluwarsa. Toko sudah tutup (pukul 21:00 WIB). Stok batch sudah habis.", 1, "simulate_pricing_plan")
+	if got := f.call("hold_full_price", map[string]any{"reasoning_summary": "Stok habis dan toko tutup."}); got.Output["status"] != "no_action" {
+		t.Errorf("expected a hold, got %+v", got)
+	}
+}
+
 func TestAgentToolReads(t *testing.T) {
 	f := newFixture(t)
 	f.sell(6, f.now.Add(-5*time.Hour))
+	other := models.InventoryBatch{
+		SKUID: f.pastry.ID, InitialQty: 5, RemainingQty: 5, UnitCogs: numeric.FromInt(14000),
+		BakedAt: f.now, ExpiresAt: f.now.Add(5 * time.Hour), Status: models.StatusActive,
+	}
+	create(f, &other)
 
 	for i, tc := range []struct {
 		tool string
 		args map[string]any
 		want string
 	}{
-		{"get_expiring_batches", map[string]any{}, `{"analyzed_batch_id":BATCH,"batches":[{"batch_id":BATCH,"sku_id":PASTRY,"name":"Almond Croissant","remaining_qty":14,
-			"base_price_rp":32000,"packaging_cost_rp":3000,"cogs_at_risk_rp":196000,"hours_left":4}]}`},
-		{"get_expiring_batches", map[string]any{"hours_ahead": 3}, `{"analyzed_batch_id":BATCH,"batches":[]}`},
+		{"get_expiring_batches", map[string]any{}, `{"analyzed_batch":ANALYZED,"other_batches":[{"batch_id":OTHER,"sku_id":PASTRY,"name":"Almond Croissant","remaining_qty":5,
+			"base_price_rp":32000,"packaging_cost_rp":3000,"cogs_at_risk_rp":70000,"hours_left":5}]}`},
+		{"get_expiring_batches", map[string]any{"hours_ahead": 3}, `{"analyzed_batch":ANALYZED,"other_batches":[]}`},
 		{"get_sales_velocity", map[string]any{"sku_id": f.pastry.ID}, `{"sku_id":PASTRY,"lookback_hours":3,"today_units_sold":0,
 			"current_hourly_rate":0,"historical_avg_rate":0,"velocity_ratio":1,"sample_days":0}`},
 		{"get_sales_velocity", map[string]any{"sku_id": f.pastry.ID, "lookback_hours": 12}, `{"sku_id":PASTRY,"lookback_hours":12,"today_units_sold":6,
@@ -321,17 +360,36 @@ func TestAgentToolReads(t *testing.T) {
 		{"get_weather_context", map[string]any{}, `{"description":"HEAVY_RAIN","precipitation_mm":12,"temp_c":24,"traffic_multiplier":0.55,"weather_status":"OK"}`},
 		{"get_high_margin_pairings", map[string]any{"category": " Beverages "}, `{"pairings":[{"sku_id":BEVERAGE,"name":"Iced Americano","base_price_rp":25000,"gross_margin_pct":76}]}`},
 		{"get_high_margin_pairings", map[string]any{"category": "beverages", "min_margin_pct": 80}, `{"pairings":[]}`},
+		{"get_high_margin_pairings", map[string]any{"category": "pastry", "min_margin_pct": 0}, `{"pairings":[]}`},
 	} {
 		got := f.call(tc.tool, tc.args)
-		ids := strings.NewReplacer("BATCH", jsonOf(f.batch.ID), "PASTRY", jsonOf(f.pastry.ID), "BEVERAGE", jsonOf(f.beverage.ID))
+		ids := strings.NewReplacer("ANALYZED", analyzed, "OTHER", jsonOf(other.ID), "BATCH", jsonOf(f.batch.ID), "PASTRY", jsonOf(f.pastry.ID), "BEVERAGE", jsonOf(f.beverage.ID))
 		var want map[string]any
-		if err := json.Unmarshal([]byte(ids.Replace(tc.want)), &want); err != nil {
+		if err := json.Unmarshal([]byte(ids.Replace(ids.Replace(tc.want))), &want); err != nil {
 			t.Fatal(err)
 		}
 		if !reflect.DeepEqual(got.Output, want) {
 			t.Errorf("%s %v: expected %v, got %+v", tc.tool, tc.args, want, got)
 		}
 		f.assertLogged(i+1, tc.tool, want)
+	}
+}
+
+const analyzed = `{"batch_id":BATCH,"sku_id":PASTRY,"name":"Almond Croissant","remaining_qty":14,"base_price_rp":32000,
+	"packaging_cost_rp":3000,"expires_at":"2026-12-25T19:00:00+07:00","hours_left":4,"status":"active"}`
+
+func TestAgentToolAlwaysShowsTheAnalyzedBatch(t *testing.T) {
+	f := newFixture(t)
+	if err := model.Update(f.client.Context(), &f.batch, db.Values{
+		"status": models.StatusExpired, "remaining_qty": 0, "expires_at": f.now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := f.call("get_expiring_batches", map[string]any{})
+	batch, _ := got.Output["analyzed_batch"].(map[string]any)
+	if batch["batch_id"] != float64(f.batch.ID) || batch["status"] != "expired" || batch["remaining_qty"] != 0.0 || batch["hours_left"] != 0.0 {
+		t.Errorf("expected the expired batch, got %+v", got)
 	}
 }
 
@@ -352,6 +410,8 @@ func TestAgentToolReadLimits(t *testing.T) {
 		{"get_sales_velocity", map[string]any{"sku_id": f.pastry.ID, "lookback_hours": 0}, "lookback_hours harus antara 1 dan 12."},
 		{"get_sales_velocity", map[string]any{"sku_id": f.pastry.ID, "lookback_hours": 13}, "lookback_hours harus antara 1 dan 12."},
 		{"get_sales_velocity", map[string]any{"sku_id": -1}, "sku_id tidak ditemukan."},
+		{"get_high_margin_pairings", map[string]any{"category": "minuman"}, "category harus beverages atau pastry."},
+		{"get_high_margin_pairings", map[string]any{"category": ""}, "category harus beverages atau pastry."},
 	} {
 		f.assertFailed(f.call(tc.tool, tc.args), tc.err, i+1, tc.tool)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -36,8 +37,20 @@ type expiringBatchesInput struct {
 }
 
 type expiringBatchesOutput struct {
-	AnalyzedBatchID int64           `json:"analyzed_batch_id"`
-	Batches         []expiringBatch `json:"batches"`
+	AnalyzedBatch analyzedBatch   `json:"analyzed_batch"`
+	OtherBatches  []expiringBatch `json:"other_batches"`
+}
+
+type analyzedBatch struct {
+	BatchID         int64                  `json:"batch_id"`
+	SKUID           int64                  `json:"sku_id"`
+	Name            string                 `json:"name"`
+	RemainingQty    int64                  `json:"remaining_qty"`
+	BasePriceRp     float64                `json:"base_price_rp"`
+	PackagingCostRp float64                `json:"packaging_cost_rp"`
+	ExpiresAt       string                 `json:"expires_at"`
+	HoursLeft       float64                `json:"hours_left"`
+	Status          models.StatusInventory `json:"status"`
 }
 
 type expiringBatch struct {
@@ -100,7 +113,7 @@ type simulationOutput struct {
 
 type stageInput struct {
 	ReasoningSummary string        `json:"reasoning_summary" description:"Why these options fit the sales and weather data, for the manager to read. At most 1000 characters."`
-	Options          []stageOption `json:"options" description:"At least 2 different options, with the recommended one first."`
+	Options          []stageOption `json:"options" description:"2 to 5 different options, with the recommended one first."`
 }
 
 type stageOption struct {
@@ -130,7 +143,7 @@ func clearanceTools(planID, batchID int64) []ai.Tool {
 
 	return []ai.Tool{
 		auditedTool(planID, "get_expiring_batches",
-			"List active batches that expire soon. analyzed_batch_id is the batch this analysis decides on; the others are context only.",
+			"Show the batch this analysis decides on as analyzed_batch, whatever its status, and the other active batches that expire soon as other_batches. The others are context only.",
 			c.expiringBatches),
 		auditedTool(planID, "get_sales_velocity",
 			"Compare a product's sales in the latest hours with the same hours in past weeks. Rates are units per hour. A velocity_ratio of 1 or more means it sells at least as fast as usual; with sample_days 0 there is no history and the ratio is a neutral 1.",
@@ -139,17 +152,17 @@ func clearanceTools(planID, batchID int64) []ai.Tool {
 			"Get the current weather at the store. traffic_multiplier is the expected share of normal visitors, such as 0.55 in heavy rain. When weather_status is UNAVAILABLE the weather is unknown, so ignore the other values.",
 			currentWeather),
 		auditedTool(planID, "get_high_margin_pairings",
-			"List products to bundle with the analyzed product, highest gross margin first. Use a result's sku_id as paired_sku_id.",
-			highMarginPairings),
+			"List other products to bundle with the analyzed product, highest gross margin first. Use a result's sku_id as paired_sku_id.",
+			c.highMarginPairings),
 		auditedTool(planID, "simulate_pricing_plan",
 			"Project the result of one offer for the analyzed batch, without saving anything. net_margin_recovery_rp is the gain in rupiah over doing nothing. When hold_required is true, staging is refused and the price must be held. A rejected offer returns every problem to fix.",
 			c.simulate),
 		// StagePlan and HoldFullPrice log their own success, in the transaction that saves the decision...
 		ai.Function("stage_action_plan",
-			"Submit the options for the manager's approval and finish the analysis. Nothing changes in the store until the manager approves. If it is rejected, fix every listed problem and submit again.",
+			"Submit the options for the manager's approval and finish the analysis. Nothing changes in the store until the manager approves. If it is rejected, fix every listed problem and submit again. When the batch is sold out or expired, the store is closed, or a hold is required, use hold_full_price instead.",
 			auditedFailures(planID, "stage_action_plan", c.stage)),
 		ai.Function("hold_full_price",
-			"Decide to keep the regular price without a promo, and finish the analysis. Use it when the product sells well enough by itself.",
+			"Decide to keep the regular price without a promo, and finish the analysis. Use it when the product sells well enough by itself, and also when the batch is sold out or expired, or the store is closed.",
 			auditedFailures(planID, "hold_full_price", c.hold)),
 	}
 }
@@ -160,14 +173,25 @@ func (c clearance) expiringBatches(ctx context.Context, in expiringBatchesInput)
 		return expiringBatchesOutput{}, rejected("hours_ahead harus antara 1 dan %d.", maxHoursAhead)
 	}
 
+	batch, err := c.batch(ctx)
+	if err != nil {
+		return expiringBatchesOutput{}, err
+	}
+	now, _, err := actions.JakartaNow(ctx)
+	if err != nil {
+		return expiringBatchesOutput{}, err
+	}
 	found, err := actions.ExpiringBatches(ctx, hoursAhead)
 	if err != nil {
 		return expiringBatchesOutput{}, err
 	}
 
-	batches := make([]expiringBatch, len(found))
-	for i, batch := range found {
-		batches[i] = expiringBatch{
+	others := make([]expiringBatch, 0, len(found))
+	for _, batch := range found {
+		if batch.BatchID == c.batchID {
+			continue
+		}
+		others = append(others, expiringBatch{
 			BatchID:         batch.BatchID,
 			SKUID:           batch.SKUID,
 			Name:            batch.Name,
@@ -176,9 +200,25 @@ func (c clearance) expiringBatches(ctx context.Context, in expiringBatchesInput)
 			PackagingCostRp: batch.PackagingCost,
 			COGSAtRiskRp:    batch.COGSAtRiskRp,
 			HoursLeft:       batch.HoursLeft,
-		}
+		})
 	}
-	return expiringBatchesOutput{AnalyzedBatchID: c.batchID, Batches: batches}, nil
+	return expiringBatchesOutput{AnalyzedBatch: describeBatch(batch, now), OtherBatches: others}, nil
+}
+
+// describeBatch expects now in the store's time zone.
+func describeBatch(batch *models.InventoryBatch, now time.Time) analyzedBatch {
+	hoursLeft := max(0, batch.ExpiresAt.Sub(now).Hours())
+	return analyzedBatch{
+		BatchID:         batch.ID,
+		SKUID:           batch.SKUID,
+		Name:            batch.MenuItem.Name,
+		RemainingQty:    batch.RemainingQty,
+		BasePriceRp:     batch.MenuItem.BasePrice.Float64(),
+		PackagingCostRp: batch.MenuItem.PackagingCost.Float64(),
+		ExpiresAt:       batch.ExpiresAt.In(now.Location()).Format(time.RFC3339),
+		HoursLeft:       math.Round(hoursLeft*100) / 100,
+		Status:          batch.Status,
+	}
 }
 
 func salesVelocity(ctx context.Context, in salesVelocityInput) (actions.Velocity, error) {
@@ -210,21 +250,34 @@ func currentWeather(ctx context.Context, _ struct{}) (weatherOutput, error) {
 	}, nil
 }
 
-func highMarginPairings(ctx context.Context, in pairingsInput) (pairingsOutput, error) {
+func (c clearance) highMarginPairings(ctx context.Context, in pairingsInput) (pairingsOutput, error) {
 	category := strings.ToLower(strings.TrimSpace(in.Category))
+	switch models.MenuCategory(category) {
+	case models.CategoryBeverages, models.CategoryPastry:
+	default:
+		return pairingsOutput{}, rejected("category harus %s atau %s.", models.CategoryBeverages, models.CategoryPastry)
+	}
+
+	batch, err := c.batch(ctx)
+	if err != nil {
+		return pairingsOutput{}, err
+	}
 	found, err := actions.HighMarginPairings(ctx, category, valueOr(in.MinMarginPct, defaultMinMarginPct))
 	if err != nil {
 		return pairingsOutput{}, err
 	}
 
-	pairings := make([]pairing, len(found))
-	for i, item := range found {
-		pairings[i] = pairing{
+	pairings := make([]pairing, 0, len(found))
+	for _, item := range found {
+		if item.SKUID == batch.SKUID {
+			continue
+		}
+		pairings = append(pairings, pairing{
 			SKUID:          item.SKUID,
 			Name:           item.Name,
 			BasePriceRp:    item.BasePrice,
 			GrossMarginPct: item.GrossMarginPct,
-		}
+		})
 	}
 	return pairingsOutput{Pairings: pairings}, nil
 }
