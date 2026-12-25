@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"strings"
@@ -162,6 +163,14 @@ func TestStageRejectsBrokenOptions(t *testing.T) {
 			[]map[string]any{with(f.bundle(), "proposed_price", 1e307), f.markdown()},
 			[]string{"Opsi #1: Harga harus di bawah harga dasar (Rp 57000.00)."},
 		},
+		"same markdown twice": {
+			[]map[string]any{f.markdown(), with(with(with(f.markdown(), "strategy_type", " markdown "), "proposed_price", 24000.004), "paired_sku_id", f.beverage.ID)},
+			[]string{"Opsi #2: identik dengan opsi #1 (strategi, harga, dan pasangan sama)."},
+		},
+		"same bundle twice": {
+			[]map[string]any{f.bundle(), f.markdown(), with(f.bundle(), "title", "Paket Lain")},
+			[]string{"Opsi #3: identik dengan opsi #1 (strategi, harga, dan pasangan sama)."},
+		},
 		"text too long": {
 			[]map[string]any{f.bundle(), with(with(f.markdown(), "title", strings.Repeat("a", 151)), "promo_message", strings.Repeat("a", 501))},
 			[]string{"Opsi #2: title maksimal 150 karakter.", "Opsi #2: promo_message maksimal 500 karakter."},
@@ -219,7 +228,7 @@ func TestSimulationAgreesWithStaging(t *testing.T) {
 			}
 
 			input := f.stageInput(0)
-			input.Options = []actions.PlanOption{bundleAt(45000, f.beverage.ID), stageOption(t, tc.option)}
+			input.Options = []actions.PlanOption{bundleAt(44000, f.beverage.ID), stageOption(t, tc.option)}
 			_, err := actions.StagePlan(f.client.Context(), input)
 			if len(tc.errors) == 0 {
 				if err != nil {
@@ -334,6 +343,29 @@ func TestStageRecomputesWhatClientsSend(t *testing.T) {
 	if log.ActorType != models.ActorAgent || log.ActionName != "stage_action_plan" ||
 		!reflect.DeepEqual(log.ToolInput.V["proposed_options"], anySlice(stored.ProposedOptions.V)) {
 		t.Errorf("expected the stored options in the audit log, got %+v", log)
+	}
+}
+
+func TestStageStoresCleanedInput(t *testing.T) {
+	f := newStagingFixture(t, 0)
+	markdown := with(with(f.markdown(), "strategy_type", " markdown "), "proposed_price", 24000.004)
+	input := f.input(f.bundle(), with(markdown, "paired_sku_id", f.beverage.ID))
+	revertAt := f.now.Add(3 * time.Hour)
+	input["revert_at"] = revertAt
+
+	plan := f.client.Find[models.AgentActionPlan](f.stage(t, input).ID)
+	if plan.RevertAt == nil || !plan.RevertAt.Equal(revertAt) {
+		t.Errorf("expected revert_at %v, got %v", revertAt, plan.RevertAt)
+	}
+	if plan.ReasoningSummary == nil || *plan.ReasoningSummary != input["reasoning_summary"] {
+		t.Errorf("expected the reasoning to be saved, got %v", plan.ReasoningSummary)
+	}
+	option := plan.ProposedOptions.V[1]
+	if option["strategy_type"] != "MARKDOWN" || option["proposed_price"] != 24000.0 {
+		t.Errorf("expected a markdown at 24000, got %v", option)
+	}
+	if pair, ok := option["paired_sku_id"]; ok {
+		t.Errorf("expected the markdown's pair to be dropped, got %v", pair)
 	}
 }
 
@@ -506,6 +538,18 @@ func TestStagePlanRejectsPlanOfAnotherBatch(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	f.client.AssertDatabaseHas("agent_action_plans", db.Values{"id": plan.ID, "status": "analyzing"})
+}
+
+func TestGuardrailsReportNaNPrice(t *testing.T) {
+	f := newStagingFixture(t, 0)
+
+	input := f.stageInput(0)
+	input.Options[1].ProposedPrice = math.NaN()
+	_, err := actions.StagePlan(f.client.Context(), input)
+	guardrail, ok := errors.AsType[*actions.GuardrailError](err)
+	if want := []string{"Opsi #2: proposed_price wajib diisi dan harus lebih dari 0."}; !ok || !reflect.DeepEqual(guardrail.Messages, want) {
+		t.Errorf("expected %q, got %v", want, err)
+	}
 }
 
 func TestPlanStatusesCanBeStored(t *testing.T) {

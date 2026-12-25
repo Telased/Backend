@@ -38,7 +38,9 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	var response *web.Response
-	err = db.Transaction(r, func(ctx context.Context) error {
+	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
+		response = nil
+
 		item, err := model.Query[models.MenuItem]().
 			WhereEq("id", input.SKUID).
 			LockForUpdate().

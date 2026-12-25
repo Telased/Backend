@@ -66,7 +66,8 @@ func ValidateGuardrails(ctx context.Context, batch *models.InventoryBatch, paylo
 		errs = append(errs, "strategy_type harus BUNDLE atau MARKDOWN.")
 	}
 
-	if proposedPrice <= 0 {
+	// NaN fails every comparison, so only a price known to be positive passes...
+	if !(proposedPrice > 0) {
 		return append(errs, "proposed_price wajib diisi dan harus lebih dari 0."), nil
 	}
 	// The price limits depend on a valid strategy and pair...

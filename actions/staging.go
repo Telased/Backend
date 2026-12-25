@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -125,6 +126,12 @@ func normalizeOptions(options []PlanOption) []PlanOption {
 	return normalized
 }
 
+func (o PlanOption) sameOffer(other PlanOption) bool {
+	samePair := o.PairedSKUID == other.PairedSKUID ||
+		o.PairedSKUID != nil && other.PairedSKUID != nil && *o.PairedSKUID == *other.PairedSKUID
+	return o.StrategyType == other.StrategyType && o.ProposedPrice == other.ProposedPrice && samePair
+}
+
 func stagingProblems(ctx context.Context, now time.Time, batch *models.InventoryBatch, in StageInput, options []PlanOption) ([]string, error) {
 	problems := SellingProblems(now, batch)
 	if batch.RemainingQty <= 0 {
@@ -149,6 +156,9 @@ func stagingProblems(ctx context.Context, now time.Time, batch *models.Inventory
 		}
 		if utf8.RuneCountInString(option.PromoMessage) > maxPromoMessageLength {
 			messages = append(messages, fmt.Sprintf("promo_message maksimal %d karakter.", maxPromoMessageLength))
+		}
+		if first := slices.IndexFunc(options[:i], option.sameOffer); first >= 0 {
+			messages = append(messages, fmt.Sprintf("identik dengan opsi #%d (strategi, harga, dan pasangan sama).", first+1))
 		}
 		for _, message := range messages {
 			problems = append(problems, fmt.Sprintf("Opsi #%d: %s", i+1, message))
