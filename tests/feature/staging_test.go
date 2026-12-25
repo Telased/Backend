@@ -185,6 +185,73 @@ func TestStageRejectsBrokenOptions(t *testing.T) {
 	f.assertRejected(t, past, "revert_at harus setelah waktu sekarang.")
 }
 
+func TestSimulationAgreesWithStaging(t *testing.T) {
+	f := newStagingFixture(t, 0)
+
+	for name, tc := range map[string]struct {
+		option map[string]any
+		errors []string
+	}{
+		"valid markdown":          {f.markdown(), []string{}},
+		"valid bundle":            {f.bundle(), []string{}},
+		"markdown at half price":  {with(f.markdown(), "proposed_price", 16000), []string{}},
+		"markdown over the cap":   {with(f.markdown(), "proposed_price", 15900), []string{"Diskon melebihi batas maksimal 50%."}},
+		"bundle over the cap":     {with(f.bundle(), "proposed_price", 28400), []string{"Diskon melebihi batas maksimal 50%."}},
+		"markdown at base":        {with(f.markdown(), "proposed_price", 32000), []string{"Harga harus di bawah harga dasar (Rp 32000.00)."}},
+		"markdown rounds to base": {with(f.markdown(), "proposed_price", 31999.999), []string{"Harga harus di bawah harga dasar (Rp 32000.00)."}},
+		"bundle above base":       {with(f.bundle(), "proposed_price", 60000), []string{"Harga harus di bawah harga dasar (Rp 57000.00)."}},
+		"bundle with itself":      {with(f.bundle(), "paired_sku_id", f.pastry.ID), []string{"paired_sku_id tidak boleh sama dengan produk batch ini."}},
+		"markdown at the floor": {with(f.markdown(), "proposed_price", 3000), []string{
+			"Diskon melebihi batas maksimal 50%.",
+			"Harga akhir harus di atas packaging_cost (Rp 3000.00).",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			simulation := map[string]any{"batch_id": f.batch.ID}
+			for _, field := range []string{"strategy_type", "proposed_price", "paired_sku_id"} {
+				if value, ok := tc.option[field]; ok {
+					simulation[field] = value
+				}
+			}
+			got := simulate(t, f.client, simulation)
+			if got.GuardrailPass != (len(tc.errors) == 0) || !reflect.DeepEqual(got.GuardrailErrors, tc.errors) {
+				t.Errorf("simulate: expected %q, got pass %v with %q", tc.errors, got.GuardrailPass, got.GuardrailErrors)
+			}
+
+			input := f.stageInput(0)
+			input.Options = []actions.PlanOption{bundleAt(45000, f.beverage.ID), stageOption(t, tc.option)}
+			_, err := actions.StagePlan(f.client.Context(), input)
+			if len(tc.errors) == 0 {
+				if err != nil {
+					t.Errorf("stage: expected the option to pass, got %v", err)
+				}
+				return
+			}
+			want := make([]string, len(tc.errors))
+			for i, message := range tc.errors {
+				want[i] = "Opsi #2: " + message
+			}
+			guardrail, ok := errors.AsType[*actions.GuardrailError](err)
+			if !ok || !reflect.DeepEqual(guardrail.Messages, want) {
+				t.Errorf("stage: expected %q, got %v", want, err)
+			}
+		})
+	}
+}
+
+func stageOption(t *testing.T, option map[string]any) actions.PlanOption {
+	t.Helper()
+	encoded, err := json.Marshal(option)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded actions.PlanOption
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	return decoded
+}
+
 func TestStageRejectsUnsellableBatches(t *testing.T) {
 	f := newStagingFixture(t, 0)
 

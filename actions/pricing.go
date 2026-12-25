@@ -147,7 +147,7 @@ func simulatePricing(ctx context.Context, batch *models.InventoryBatch, opt Plan
 
 	base := batch.MenuItem.BasePrice.Float64()
 	cogs := batch.UnitCogs.Float64()
-	baseTotal, unitCost, minFloor := base, cogs, batch.MenuItem.PackagingCost.Float64()
+	baseTotal, unitCost := base, cogs
 
 	switch opt.StrategyType {
 	case strategyMarkdown:
@@ -161,7 +161,6 @@ func simulatePricing(ctx context.Context, batch *models.InventoryBatch, opt Plan
 		}
 		baseTotal += paired.BasePrice.Float64()
 		unitCost += paired.UnitCOGS.Float64()
-		minFloor += paired.PackagingCost.Float64()
 	default:
 		return Projection{}, fmt.Errorf("unknown strategy %q", opt.StrategyType)
 	}
@@ -196,7 +195,13 @@ func simulatePricing(ctx context.Context, batch *models.InventoryBatch, opt Plan
 		blendedMarginPct = (opt.ProposedPrice - unitCost) / opt.ProposedPrice * 100
 	}
 
-	guardrailErrors := pricingGuardrailErrors(opt, discountPct, minFloor)
+	guardrailErrors, err := ValidateGuardrails(ctx, batch, guardrailPayload(opt))
+	if err != nil {
+		return Projection{}, err
+	}
+	if guardrailErrors == nil {
+		guardrailErrors = []string{}
+	}
 
 	return Projection{
 		BatchID:               batch.ID,
@@ -247,20 +252,13 @@ func clearanceShare(strategy string, discountPct float64) float64 {
 	return share * min(1, max(0, discountPct/fullDiscountPct))
 }
 
-func pricingGuardrailErrors(opt PlanOption, discountPct, minFloor float64) []string {
-	discountError := "Diskon melebihi batas maksimal 50% dari base_price."
-	floorError := "Harga jual harus di atas packaging_cost (Rp %.2f)."
-	if opt.StrategyType == strategyBundle {
-		discountError = "Potongan harga bundle melebihi batas maksimal 50%."
-		floorError = "Harga bundle harus di atas total packaging_cost (Rp %.2f)."
+func guardrailPayload(opt PlanOption) map[string]any {
+	payload := map[string]any{
+		"strategy_type":  opt.StrategyType,
+		"proposed_price": opt.ProposedPrice,
 	}
-
-	messages := make([]string, 0)
-	if discountPct > maxDiscountPct {
-		messages = append(messages, discountError)
+	if opt.PairedSKUID != nil {
+		payload["paired_sku_id"] = *opt.PairedSKUID
 	}
-	if opt.ProposedPrice <= minFloor {
-		messages = append(messages, fmt.Sprintf(floorError, minFloor))
-	}
-	return messages
+	return payload
 }

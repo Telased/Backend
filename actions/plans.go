@@ -32,7 +32,8 @@ func ValidateGuardrails(ctx context.Context, batch *models.InventoryBatch, paylo
 	}
 
 	primary := batch.MenuItem
-	proposedPrice := toFloat64(payload["proposed_price"])
+	// Prices are stored with two decimals, so the limits apply to the rounded price...
+	proposedPrice := round2(toFloat64(payload["proposed_price"]))
 	strategy := strings.ToUpper(toString(payload["strategy_type"]))
 
 	baseTotal := primary.BasePrice.Float64()

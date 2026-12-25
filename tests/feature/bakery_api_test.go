@@ -267,6 +267,28 @@ func TestPosSimulateSaleDeductsStockFIFO(t *testing.T) {
 	}).AssertStatus(http.StatusUnprocessableEntity)
 }
 
+func TestPosSimulateSaleTakesOlderBatchOnSameExpiry(t *testing.T) {
+	client := tests.New(t)
+	pastry, _, older := seedTestMenuAndBatch(t, client.Context())
+	newer := models.InventoryBatch{
+		SKUID:        pastry.ID,
+		InitialQty:   14,
+		RemainingQty: 14,
+		UnitCogs:     older.UnitCogs,
+		BakedAt:      older.BakedAt,
+		ExpiresAt:    older.ExpiresAt,
+		Status:       models.StatusActive,
+	}
+	if err := model.Create(client.Context(), &newer); err != nil {
+		t.Fatal(err)
+	}
+
+	client.PostJSON("/api/pos/simulate-sale", map[string]any{"sku_id": pastry.ID, "qty": 3}).AssertStatus(http.StatusCreated)
+
+	client.AssertDatabaseHas("inventory_batches", db.Values{"id": older.ID, "remaining_qty": 11})
+	client.AssertDatabaseHas("inventory_batches", db.Values{"id": newer.ID, "remaining_qty": 14})
+}
+
 func TestExecutionAuditLogIsImmutable(t *testing.T) {
 	client := tests.New(t)
 	log := models.ExecutionAuditLog{

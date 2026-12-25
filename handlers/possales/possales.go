@@ -64,6 +64,7 @@ func Store(r *web.Request) *web.Response {
 				WhereEq("status", models.StatusActive).
 				WhereGt("remaining_qty", 0).
 				OrderBy("expires_at").
+				OrderBy("id").
 				LockForUpdate().
 				Get(ctx)
 			if err != nil {

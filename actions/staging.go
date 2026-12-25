@@ -140,14 +140,7 @@ func stagingProblems(ctx context.Context, now time.Time, batch *models.Inventory
 	}
 
 	for i, option := range options {
-		payload := map[string]any{
-			"strategy_type":  option.StrategyType,
-			"proposed_price": option.ProposedPrice,
-		}
-		if option.PairedSKUID != nil {
-			payload["paired_sku_id"] = *option.PairedSKUID
-		}
-		messages, err := ValidateGuardrails(ctx, batch, payload)
+		messages, err := ValidateGuardrails(ctx, batch, guardrailPayload(option))
 		if err != nil {
 			return nil, err
 		}

@@ -536,7 +536,7 @@ func TestSimulatePricingAllowsHalfPrice(t *testing.T) {
 	}
 }
 
-func TestSimulatePricingKeepsGuardrailMessages(t *testing.T) {
+func TestSimulatePricingReportsGuardrailMessages(t *testing.T) {
 	client := newWeatherClient(t, nil)
 	travelToAfternoon(t, client)
 	fakeForecast(client, forecast(0))
@@ -547,12 +547,12 @@ func TestSimulatePricingKeepsGuardrailMessages(t *testing.T) {
 		errors []string
 	}{
 		"MARKDOWN": {3000, []string{
-			"Diskon melebihi batas maksimal 50% dari base_price.",
-			"Harga jual harus di atas packaging_cost (Rp 3000.00).",
+			"Diskon melebihi batas maksimal 50%.",
+			"Harga akhir harus di atas packaging_cost (Rp 3000.00).",
 		}},
 		"BUNDLE": {5500, []string{
-			"Potongan harga bundle melebihi batas maksimal 50%.",
-			"Harga bundle harus di atas total packaging_cost (Rp 5500.00).",
+			"Diskon melebihi batas maksimal 50%.",
+			"Harga akhir harus di atas packaging_cost (Rp 5500.00).",
 		}},
 	} {
 		got := simulate(t, client, map[string]any{
