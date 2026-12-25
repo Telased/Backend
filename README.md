@@ -2,9 +2,11 @@
 
 **Dynamic Pricing & HITL Agent Backend** for independent bakeries and cafés.
 
-The system monitors perishable batch expiry, compares live hourly sales velocity against historical patterns, enforces deterministic margin guardrails (max 50% discount, price strictly above packaging cost), and gates all live POS price/bundle mutations behind a **Human-in-the-Loop (HITL) Approval Queue** with automatic closing-time rollback and an immutable audit log.
+An AI agent analyzes batches that are about to expire using their stock, live vs. historical sales velocity, and the weather. It then stages bundle or markdown options, or holds the full price. The backend computes every amount, enforces deterministic margin guardrails (max 50% discount, price strictly above packaging cost), and gates all live POS price/bundle mutations behind a **Human-in-the-Loop (HITL) Approval Queue** with automatic closing-time rollback and an immutable audit log.
 
-> Built with **Laravel for Go** (`go.laravel.com@v0.5.0`), **MariaDB**, and **Inertia + React + TypeScript + Tailwind**.
+> **Warning:** the API has no authentication. Anyone who can reach it can change prices and start paid LLM runs, so don't expose it publicly as is.
+
+> Built with **Laravel for Go** (`go.laravel.com@v0.5.0`), **MySQL 8**, and **Inertia + React + TypeScript + Tailwind**.
 
 ---
 
@@ -14,15 +16,16 @@ The system monitors perishable batch expiry, compares live hourly sales velocity
 | --- | --- | --- |
 | Database schema & migrations | Done | 6 domain tables (`menu_items`, `inventory_batches`, `pos_transactions`, `agent_action_plans`, `active_promotions`, `execution_audit_logs`) |
 | Demo seeder (`bakery_demo`) | Done | 6 menu SKUs, 3 active perishable batches, 60 days of hourly POS history |
-| Agent read/compute tools API | Done | `/api/tools/*` (expiring batches, sales velocity, high-margin pairings, pricing simulation) |
-| HITL plan lifecycle & gated execution | Done | `/api/plans/*` (`stage`, `approve`, `modify`, `reject`) with row locking, guardrails, and audit logging |
-| Mock POS, Demo Sandbox & Audit Log API | Done | `/api/pos/*`, `/api/demo/*`, `/api/audit-logs` |
-| Automatic rollback scheduler | Done | Runs every minute via `commands/schedule.go` (`actions.RollbackPromotions`) |
+| Agent read/compute tools API | Done | `/api/tools/*` (expiring batches, sales velocity, pairings, weather, pricing simulation) |
+| Weather client (Open-Meteo) | Done | Cached for 20 minutes, with a demo override. The agent keeps working when it is unavailable |
+| Clearance agent | Done | `agents/`, one queued job per batch, started by `POST /api/agent/runs` or the schedule |
+| Approval cards & HITL plan lifecycle | Done | `/api/approval-cards`, `/api/plans/*` with row locking, guardrails, and audit logging |
+| Mock POS, demo sandbox & audit log API | Done | `/api/pos/*`, `/api/demo/*`, `/api/audit-logs` |
+| Scheduled tasks | Done | `commands/schedule.go`: promo rollback, stale plans, and clearance analysis |
 | Immutable audit log hooks | Done | Blocks `Update` and `Delete` on `ExecutionAuditLog` |
 | OpenAPI 3.1.0 spec | Done | [`docs/openapi.yaml`](docs/openapi.yaml) |
-| Feature test suite | Done | 8/8 passing in `tests/feature/` |
-| External weather client (Open-Meteo / BMKG) | Planned | Not yet wired |
-| LLM agent orchestrator | Planned | Not yet wired |
+| API authentication | Not started | See the warning above |
+| WhatsApp promo webhook | Simulated | Only written to the audit log |
 | Operations dashboard UI (Inertia/React) | Planned | Starter scaffold only |
 
 ---
@@ -30,17 +33,21 @@ The system monitors perishable batch expiry, compares live hourly sales velocity
 ## Project Structure
 
 ```text
-├── actions/                  # Shared domain logic (guardrails, gated execution, rollback)
+├── actions/                  # Shared domain logic (velocity, pricing, staging, approval, rollback)
+├── agents/                   # Clearance agent and its audited tools
 ├── bootstrap/                # App wiring (routes, middleware, DB driver, scheduler, seeders)
-├── commands/                 # Console commands & scheduler (rollback-expired-promotions)
+├── commands/                 # Console commands & scheduler
 ├── database/
 │   ├── migrations/           # Forward-only schema migrations
 │   └── seeders/              # Database & bakery_demo seeders
 ├── docs/
 │   └── openapi.yaml          # OpenAPI 3.1.0 specification (importable to Postman/Swagger)
 ├── handlers/                 # Resource-oriented HTTP handlers
+│   ├── agentruns/            # POST /api/agent/runs
+│   ├── approvalcards/        # GET /api/approval-cards
 │   ├── auditlogs/            # GET /api/audit-logs
 │   ├── demoscenarios/        # POST /api/demo/reset-scenario
+│   ├── demoweathers/         # PUT /api/demo/weather-mode
 │   ├── expiringbatches/      # GET /api/tools/expiring-batches
 │   ├── highmarginpairings/   # GET /api/tools/high-margin-pairings
 │   ├── planapprovals/        # POST /api/plans/{plan}/approve
@@ -52,10 +59,13 @@ The system monitors perishable batch expiry, compares live hourly sales velocity
 │   ├── pricingsimulations/   # POST /api/tools/simulate-pricing
 │   ├── promorollbacks/       # POST /api/demo/trigger-rollback
 │   ├── salesvelocities/      # GET /api/tools/sales-velocity
-│   └── stagedplans/          # POST /api/plans/stage
+│   ├── stagedplans/          # POST /api/plans/stage
+│   └── weathercontexts/      # GET /api/tools/weather-context
+├── jobs/                     # Queued clearance analysis, one job per batch
 ├── models/                   # ORM models, enums, relationships & immutable hooks
 ├── routes/
 │   └── api.go                # API route definitions (prefixed with /api)
+├── weather/                  # Open-Meteo client, cache, and demo override
 └── tests/feature/            # Isolated HTTP feature tests (RefreshDatabase)
 ```
 
@@ -64,9 +74,11 @@ The system monitors perishable batch expiry, compares live hourly sales velocity
 ## Prerequisites
 
 - **Go** (matches `go.mod`)
-- **MariaDB** (or MySQL 8 — note the URL scheme below)
+- **MySQL 8** (MariaDB also works, see the URL scheme below)
+- An API key for the LLM provider (Gemini by default), only for running the agent
 - **Node.js & npm** (optional, for frontend assets)
-- `laravel` CLI (optional — you can use `go run . <command>` instead)
+
+All commands below use `go run . <command>`. With the Laravel **for Go** CLI installed you may use `laravel <command>` instead. The PHP installer is also called `laravel` and does not work here.
 
 ---
 
@@ -74,47 +86,58 @@ The system monitors perishable batch expiry, compares live hourly sales velocity
 
 ### 1. Configure `.env`
 
-Copy `.env.example` to `.env`, generate the app key, and set `DATABASE_URL`:
+Generate the app key, which also creates `.env` from `.env.example`:
 
-```ini
-# For MariaDB (required so upsert syntax matches MariaDB):
-DATABASE_URL=mariadb://user:password@127.0.0.1:3306/gdgocipb
-
-# For MySQL 8:
-# DATABASE_URL=mysql://user:password@127.0.0.1:3306/gdgocipb
+```bash
+go run . key:generate
 ```
 
-> `bootstrap/app.go` uses `mysql.Driver` for both MySQL and MariaDB.
+Then set:
+
+```ini
+# The scheme must match the server: mysql:// for MySQL 8, mariadb:// for MariaDB.
+DATABASE_URL=mysql://user:password@127.0.0.1:3306/gdgocipb
+
+# The agent runs in queued jobs.
+QUEUE_CONNECTION=database
+
+AI_PROVIDER=gemini
+GEMINI_API_KEY=your-key
+
+WEATHER_BASE_URL=https://api.open-meteo.com
+STORE_LATITUDE=-6.5944
+STORE_LONGITUDE=106.7892
+```
+
+The store location defaults to Bogor. Never commit `.env`.
 
 ### 2. Run Migrations & Seed Demo Data
 
-```bash
-laravel migrate:fresh --seed
-```
-
-To run only the bakery demo seeder (6 menu items, 3 active batches, 60 days of `pos_transactions`):
+`migrate:fresh` drops every table first:
 
 ```bash
-laravel db:seed --seeder=bakery_demo
+go run . migrate:fresh --seed
 ```
 
-### 3. Start the API Server
+To add only the bakery demo data (6 menu items, 3 active batches, 60 days of `pos_transactions`) to a migrated database:
 
 ```bash
-laravel serve
+go run . db:seed bakery_demo
 ```
 
-The API will be available at `http://127.0.0.1:8000`.
+Run it once: every run adds the batches and transactions again.
 
-### 4. Start the Rollback Scheduler (Optional)
+### 3. Start the Three Processes
 
-In a separate terminal:
+Run each in its own terminal:
 
-```bash
-laravel schedule:work
-```
+| Command | Purpose |
+| --- | --- |
+| `go run . serve` | The API at `http://127.0.0.1:8000` |
+| `go run . queue:work` | Runs the agent. Without it, plans stay `analyzing` and fail after 10 minutes |
+| `go run . schedule:work` | Rolls back ended promos and closes stale plans every minute, and starts the clearance analysis at 15:00 and 17:00 WIB |
 
-This runs `rollback-expired-promotions` every minute, restoring `active_price` for expired `markdown` promos, deactivating expired promotions, and marking plans as `rolled_back`.
+> **Cost:** with `queue:work` running, `schedule:work` calls the real LLM at 15:00 and 17:00 WIB. Each run, scheduled or manual, analyzes **every** batch that expires within 6 hours, one agent run per batch. Batches with an open plan or an active promo are skipped, and so are all batches of a product that is marked down.
 
 ---
 
@@ -130,16 +153,25 @@ All routes in `routes/api.go` are automatically prefixed with `/api`:
 | `GET` | `/api/tools/expiring-batches?hours_ahead=6` | Active batches expiring within the window |
 | `GET` | `/api/tools/sales-velocity?sku_id=1&lookback_hours=3` | Live vs. historical hourly sales velocity ratio |
 | `GET` | `/api/tools/high-margin-pairings?category=beverages&min_margin_pct=60` | Complementary high-margin SKUs for bundling |
+| `GET` | `/api/tools/weather-context` | Current weather and its traffic multiplier (optional `lat` and `lng`) |
 | `POST` | `/api/tools/simulate-pricing` | Deterministic margin projection & guardrail check |
+
+### Agent Runs & Approval Cards
+| Method | Endpoint | Description |
+| --- | --- | --- |
+| `POST` | `/api/agent/runs` | Queue an analysis per expiring batch. Returns `202` with `plan_ids`, or `409` from 21:00 WIB |
+| `GET` | `/api/approval-cards` | What a manager needs to decide each open plan, soonest expiry first |
+
+Poll `GET /api/plans/{plan}` until the status is no longer `analyzing`. It becomes `pending_approval`, `no_action` (hold the full price), or `failed`.
 
 ### HITL Action Plans
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/plans?status=pending_approval` | List queued action plans |
-| `POST` | `/api/plans/stage` | Stage a new plan in `pending_approval` (guardrail-validated) |
-| `GET` | `/api/plans/{plan}` | Plan detail with `inventory_batch.menu_item`, `active_promotion`, and `audit_logs` |
+| `POST` | `/api/plans/stage` | Stage a new plan in `pending_approval`. Needs 2 to 5 different options, the first being the recommendation |
+| `GET` | `/api/plans/{plan}` | Plan detail with `inventory_batch.menu_item`, `active_promotion`, and `execution_audit_logs` |
 | `POST` | `/api/plans/{plan}/approve` | Approve an option and immediately execute POS update + webhook log |
-| `POST` | `/api/plans/{plan}/modify` | Edit promo params, re-validate guardrails, and execute |
+| `POST` | `/api/plans/{plan}/modify` | Replace the option with your own, re-validate guardrails, and execute |
 | `POST` | `/api/plans/{plan}/reject` | Reject a plan with optional reason (POS untouched) |
 
 ### Mock POS, Demo & Audit Logs
@@ -148,23 +180,52 @@ All routes in `routes/api.go` are automatically prefixed with `/api`:
 | `GET` | `/api/pos/menu` | Live catalog (`base_price` vs `active_price`), stock, and active promos |
 | `POST` | `/api/pos/simulate-sale` | Simulate a POS sale with FIFO batch stock deduction |
 | `POST` | `/api/demo/trigger-rollback` | Manually trigger rollback (`force_all` defaults to `true`) |
-| `POST` | `/api/demo/reset-scenario` | Reset to `rainy_tuesday` or `sunny_saturday` preset |
+| `POST` | `/api/demo/reset-scenario` | Reset to the `rainy_tuesday` or `sunny_saturday` preset |
+| `PUT` | `/api/demo/weather-mode` | Use `heavy_rain`, `sunny`, or `live` weather |
 | `GET` | `/api/audit-logs?action_name=...` | Latest 100 immutable audit log entries |
 
 List all registered routes and scheduled tasks at any time:
 
 ```bash
-laravel route:list
-laravel schedule:list
+go run . route:list
+go run . schedule:list
 ```
+
+---
+
+## Demo
+
+Run it between 10:00 and 18:00 WIB with all three processes started.
+
+1. Reset to a scenario:
+
+   ```bash
+   curl -X POST http://127.0.0.1:8000/api/demo/reset-scenario \
+     -H "Content-Type: application/json" -d '{"preset":"rainy_tuesday"}'
+   ```
+
+2. Start the agent with `curl -X POST http://127.0.0.1:8000/api/agent/runs`, then poll the returned plans.
+3. Read `GET /api/approval-cards`, then approve, modify, or reject the plan.
+4. Check the new price in `GET /api/pos/menu`, then undo it with `POST /api/demo/trigger-rollback`.
+
+| Preset | Almond Croissant batch | Sold in the last 3 hours | Weather | Expected outcome |
+| --- | --- | --- | --- | --- |
+| `rainy_tuesday` | 14 units, expires in 6 hours | 1 | Heavy rain | `pending_approval` with a bundle first |
+| `sunny_saturday` | 14 units, expires in 6 hours | 18 | Sunny | `no_action`, until about 18:45 WIB |
+
+Start the run within two hours of the reset, because only the last 3 hours of sales count. A reset can be repeated: it fails undecided plans (audit action `demo_reset`), rolls back every active promo, and restores all prices.
+
+It does not touch other products' batches, so a run also analyzes those that expire within 6 hours. Right after seeding that is Pain au Chocolat, and from an hour later Cinnamon Roll too. They have no sales today, so they can get a promo plan even in `sunny_saturday`. Find the croissant's plan by its `batch_id`.
+
+The reset leaves the weather overridden. Send `{"mode":"live"}` to `PUT /api/demo/weather-mode` to return to Open-Meteo.
 
 ---
 
 ## Testing
 
-Tests run against an isolated test database (`<db>_test_1`) using `RefreshDatabase` transaction rollbacks.
+Tests run against isolated test databases (`<db>_test_1`, `<db>_test_2`, ...) using `RefreshDatabase` transaction rollbacks. They blank the AI keys and never call a real LLM or Open-Meteo.
 
-If using MariaDB with a non-root user, grant access to test databases once:
+A non-root database user needs access to the test databases once:
 
 ```sql
 GRANT ALL PRIVILEGES ON `gdgocipb_test_%`.* TO 'your_user'@'localhost';
@@ -174,8 +235,8 @@ FLUSH PRIVILEGES;
 Run the test suite:
 
 ```bash
-# Run all feature tests
-go test ./tests/feature -v
+# Run everything
+go test ./...
 
 # Run a single test
 go test ./tests/feature -v -run TestPlanLifecycleStageApproveAndRollback
@@ -201,8 +262,13 @@ curl http://127.0.0.1:8000/api/pos/menu
 
 ## Hard Backend Guardrails
 
-1. **Max Discount Cap:** Proposed discount cannot exceed **50%** of `base_price` (combined base price for bundles).
-2. **Packaging Floor:** Final price must be strictly greater than `packaging_cost` (combined for bundles).
-3. **Strict Approval Gate:** `actions.ExecuteApprovedPlan` rejects any plan not in `approved` or `modified_and_approved` and logs `unauthorized_execution_blocked`.
-4. **Mandatory Rollback Window:** Staged plans default `revert_at` to `21:00 WIB` and cap it at store closing time.
-5. **Immutable Audit Trail:** `ExecutionAuditLog` rejects updates and deletes at the model hook level (`Updating` / `Deleting`).
+1. **Max Discount Cap:** The discount cannot exceed **50%** of `base_price` (combined base price for bundles).
+2. **Price Range:** The final price must be above `packaging_cost` and below the base price (both combined for bundles).
+3. **Two Options:** A staged plan needs 2 to 5 different options, and a bundle needs another product as its pair.
+4. **Hold Full Price:** A product that sells at least as fast as usual (`velocity_ratio >= 1.0`) and is projected to sell out cannot get a staged promo. A manager may still discount it by modifying an open plan.
+5. **Sellable Batches Only:** The batch must be active, in stock, and not expired, and the store must be open (before 21:00 WIB). This is checked again on approval.
+6. **One Plan per Batch:** A batch with an open plan or an active promo can't get another plan, and a product can't have two active markdowns.
+7. **Strict Approval Gate:** Only `approved` or `modified_and_approved` plans execute. The agent has no tool to approve plans or change prices.
+8. **Mandatory Rollback Window:** `revert_at` defaults to **21:00 WIB**, which is also its maximum.
+9. **Backend Math:** Projections, weather, and velocity are always computed by the backend, never taken from the client or the LLM.
+10. **Immutable Audit Trail:** `ExecutionAuditLog` rejects updates and deletes at the model hook level (`Updating` / `Deleting`).

@@ -37,14 +37,16 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	err = db.Transaction(r, func(ctx context.Context) error {
-		if _, err := db.Exec(ctx, "update menu_items set active_price = base_price, updated_at = ?", now); err != nil {
+	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
+		if err := actions.CloseOpenPlans(ctx, "demo_reset", "Plan ditutup karena skenario demo direset."); err != nil {
+			return err
+		}
+		if _, err := actions.RollbackPromotions(ctx, true); err != nil {
 			return err
 		}
 
-		if _, err := model.Query[models.ActivePromotion]().
-			WhereEq("is_active", true).
-			Update(ctx, db.Values{"is_active": false}); err != nil {
+		// Prices may also have changed without a promo...
+		if _, err := db.Exec(ctx, "update menu_items set active_price = base_price, updated_at = ?", now); err != nil {
 			return err
 		}
 
@@ -84,7 +86,8 @@ func Store(r *web.Request) *web.Response {
 			return err
 		}
 
-		qty := int64(8)
+		// Enough to sell the batch out until about 18:45, when too few hours are left...
+		qty := int64(18)
 		condition := "CLEAR"
 		if input.Preset == "rainy_tuesday" {
 			qty = 1

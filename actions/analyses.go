@@ -26,6 +26,8 @@ var (
 	ErrBatchBusy   = errors.New("Batch sudah punya plan aktif, atau produknya sedang dipromosikan.")
 )
 
+var openPlanStatuses = []models.StatusAction{models.PlanStatusAnalyzing, models.PlanStatusPendingApproval}
+
 // OpenAnalyses creates an analyzing plan for every batch that expires soon and isn't busy, soonest first,
 // after closing stale plans. It returns ErrStoreClosed after closing time.
 func OpenAnalyses(ctx context.Context) ([]int64, error) {
@@ -151,6 +153,34 @@ func closePlans(ctx context.Context, now time.Time, stale []models.AgentActionPl
 	return nil
 }
 
+// CloseOpenPlans fails every plan that is still undecided. It must run its transaction's first query, like lockBatches:
+// it locks all batches, so no plan can be opened or approved until that transaction ends.
+func CloseOpenPlans(ctx context.Context, action, reason string) error {
+	return db.TransactionWithAttempts(ctx, planLockAttempts, func(ctx context.Context) error {
+		if _, err := model.Query[models.InventoryBatch]().OrderBy("id").LockForUpdate().Get(ctx); err != nil {
+			return fmt.Errorf("lock all batches: %w", err)
+		}
+		open, err := model.Query[models.AgentActionPlan]().WhereIn("status", openPlanStatuses).OrderBy("id").Get(ctx)
+		if err != nil {
+			return fmt.Errorf("query open plans: %w", err)
+		}
+		for _, candidate := range open {
+			// The agent and a rejection lock only the plan, so it may be decided by now...
+			plan, err := lockPlan(ctx, candidate.ID)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(openPlanStatuses, plan.Status) {
+				continue
+			}
+			if err := failLockedPlan(ctx, plan, models.ActorHuman, action, reason); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func promoEnded(now time.Time, plan *models.AgentActionPlan) bool {
 	return plan.RevertAt != nil && !plan.RevertAt.After(now)
 }
@@ -174,7 +204,7 @@ func lockBatches(ctx context.Context, ids []int64) ([]models.InventoryBatch, err
 func batchBusy(ctx context.Context, batch *models.InventoryBatch) (bool, error) {
 	planned, err := model.Query[models.AgentActionPlan]().
 		WhereEq("batch_id", batch.ID).
-		WhereIn("status", []models.StatusAction{models.PlanStatusAnalyzing, models.PlanStatusPendingApproval}).
+		WhereIn("status", openPlanStatuses).
 		Exists(ctx)
 	if err != nil {
 		return false, fmt.Errorf("find open plans of batch %d: %w", batch.ID, err)
