@@ -12,10 +12,10 @@ import (
 	"go.laravel.com/model"
 
 	"app/models"
+	"app/services"
 )
 
 const (
-	clearanceWindowHours = 6
 	// It includes the time a job waits in the queue...
 	staleAnalysisAfter = 10 * time.Minute
 	planLockAttempts   = 3
@@ -42,7 +42,7 @@ func OpenAnalyses(ctx context.Context) ([]int64, error) {
 		return nil, err
 	}
 
-	expiring, err := ExpiringBatches(ctx, clearanceWindowHours)
+	expiring, err := ExpiringBatches(ctx, services.From(ctx).Store.ClearanceWindowHours)
 	if err != nil {
 		return nil, err
 	}
@@ -86,8 +86,11 @@ func OpenAnalyses(ctx context.Context) ([]int64, error) {
 
 // CloseStalePlans fails the analyses that never finished and the plans that nobody decided before their promo's end.
 func CloseStalePlans(ctx context.Context) error {
-	now := date.Now(ctx)
-	stale, err := stalePlans(now).Get(ctx)
+	now, _, err := JakartaNow(ctx)
+	if err != nil {
+		return err
+	}
+	stale, err := stalePlans(date.Now(ctx), now).Get(ctx)
 	if err != nil {
 		return fmt.Errorf("query stale plans: %w", err)
 	}
@@ -109,15 +112,18 @@ func CloseStalePlans(ctx context.Context) error {
 
 // closeStalePlansOf does the same for one batch, which must be locked.
 func closeStalePlansOf(ctx context.Context, batchID int64) error {
-	now := date.Now(ctx)
-	stale, err := stalePlans(now).WhereEq("batch_id", batchID).Get(ctx)
+	now, _, err := JakartaNow(ctx)
+	if err != nil {
+		return err
+	}
+	stale, err := stalePlans(date.Now(ctx), now).WhereEq("batch_id", batchID).Get(ctx)
 	if err != nil {
 		return fmt.Errorf("query stale plans of batch %d: %w", batchID, err)
 	}
 	return closePlans(ctx, now, stale)
 }
 
-func stalePlans(now time.Time) *model.Builder[models.AgentActionPlan] {
+func stalePlans(now, storeNow time.Time) *model.Builder[models.AgentActionPlan] {
 	type plans = model.Builder[models.AgentActionPlan]
 	return model.Query[models.AgentActionPlan]().
 		WhereGroup(func(q *plans) *plans {
@@ -126,7 +132,7 @@ func stalePlans(now time.Time) *model.Builder[models.AgentActionPlan] {
 					return q.WhereEq("status", models.PlanStatusAnalyzing).WhereLt("created_at", now.Add(-staleAnalysisAfter))
 				}).
 				OrWhereGroup(func(q *plans) *plans {
-					return q.WhereEq("status", models.PlanStatusPendingApproval).WhereLe("revert_at", now)
+					return q.WhereEq("status", models.PlanStatusPendingApproval).WhereLe("revert_at", storeNow)
 				})
 		}).
 		OrderBy("id")

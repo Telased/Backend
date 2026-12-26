@@ -12,11 +12,13 @@ import (
 )
 
 type Services struct {
+	Store   Store
 	Weather *weather.Client
 }
 
 func New(env *config.Env, app *laravel.App) Services {
 	return Services{
+		Store: newStore(env),
 		Weather: weather.NewClient(
 			env.String("WEATHER_BASE_URL", "https://api.open-meteo.com"),
 			env.Value("STORE_LATITUDE", -6.5944, degreesWithin(90)),

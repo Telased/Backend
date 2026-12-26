@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	defaultHoursAhead    = 6
 	maxHoursAhead        = 24
 	defaultLookbackHours = 3
 	defaultMinMarginPct  = 60
@@ -34,7 +33,7 @@ const (
 var errToolFailed = errors.New("Tool gagal karena masalah internal. Coba lagi atau lanjutkan dengan data yang ada.")
 
 type expiringBatchesInput struct {
-	HoursAhead *int `json:"hours_ahead,omitempty" description:"How many hours ahead to look, from 1 to 24. Defaults to 6."`
+	HoursAhead *int `json:"hours_ahead,omitempty" description:"How many hours ahead to look, from 1 to 24. Defaults to the store's analysis window."`
 }
 
 type expiringBatchesOutput struct {
@@ -97,7 +96,7 @@ type pairing struct {
 // Offer is exported because the framework leaves the fields of an unexported embedded struct out of a tool's schema.
 type Offer struct {
 	StrategyType  string  `json:"strategy_type" description:"BUNDLE (sold together with another product) or MARKDOWN (a lower price)."`
-	ProposedPrice float64 `json:"proposed_price" description:"The promo price in rupiah, such as 24000. For a BUNDLE, the price of both products together. At most 50% below the base price (combined for a BUNDLE)."`
+	ProposedPrice float64 `json:"proposed_price" description:"The promo price in rupiah, such as 24000. For a BUNDLE, the price of both products together. The discount limit applies to the base price (combined for a BUNDLE)."`
 	PairedSKUID   *int64  `json:"paired_sku_id,omitempty" description:"Required for a BUNDLE: the sku_id of the other product, from get_high_margin_pairings. Leave it out for a MARKDOWN."`
 }
 
@@ -169,7 +168,7 @@ func clearanceTools(planID, batchID int64) []ai.Tool {
 }
 
 func (c clearance) expiringBatches(ctx context.Context, in expiringBatchesInput) (expiringBatchesOutput, error) {
-	hoursAhead := valueOr(in.HoursAhead, defaultHoursAhead)
+	hoursAhead := valueOr(in.HoursAhead, services.From(ctx).Store.ClearanceWindowHours)
 	if hoursAhead < 1 || hoursAhead > maxHoursAhead {
 		return expiringBatchesOutput{}, rejected("hours_ahead harus antara 1 dan %d.", maxHoursAhead)
 	}

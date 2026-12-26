@@ -9,6 +9,7 @@ import (
 	"app/handlers/agentruns"
 	"app/handlers/approvalcards"
 	"app/handlers/auditlogs"
+	"app/handlers/democlocks"
 	"app/handlers/demoscenarios"
 	"app/handlers/demoweathers"
 	"app/handlers/expiringbatches"
@@ -59,6 +60,7 @@ func API(route *routing.Router, cfg *config.Config) {
 		route.Post("/trigger-rollback", promorollbacks.Store)
 		route.Post("/reset-scenario", demoscenarios.Store)
 		route.Put("/weather-mode", demoweathers.Update)
+		route.Put("/clock", democlocks.Update)
 	})
 
 	route.Get("/audit-logs", auditlogs.Index)

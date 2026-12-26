@@ -37,6 +37,13 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	// Too early or too late, the presets lack the sales history or the hours they need...
+	opens := time.Date(now.Year(), now.Month(), now.Day(), 10, 0, 0, 0, loc)
+	moved := now.Before(opens) || now.After(opens.Add(8*time.Hour))
+	if moved {
+		now = opens.Add(5 * time.Hour)
+	}
+
 	err = db.TransactionWithAttempts(r, 3, func(ctx context.Context) error {
 		if err := actions.CloseOpenPlans(ctx, "demo_reset", "Plan ditutup karena skenario demo direset."); err != nil {
 			return err
@@ -107,6 +114,12 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	if moved {
+		if err := actions.SetStoreClock(r, now); err != nil {
+			return web.Fail(err)
+		}
+	}
+
 	mode := weather.ModeSunny
 	if input.Preset == "rainy_tuesday" {
 		mode = weather.ModeHeavyRain
@@ -116,7 +129,8 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	return web.JSON(map[string]any{
-		"message": fmt.Sprintf("Skenario demo berhasil direset ke %s.", input.Preset),
-		"preset":  input.Preset,
+		"message":    fmt.Sprintf("Skenario demo berhasil direset ke %s.", input.Preset),
+		"preset":     input.Preset,
+		"store_time": now.Format(time.RFC3339),
 	})
 }

@@ -670,6 +670,54 @@ paths:
               schema:
                 $ref: "#/components/schemas/ValidationError"
 
+  /api/demo/clock:
+    put:
+      tags: [Demo]
+      summary: Majukan atau mundurkan jam toko
+      description: |
+        Jam tutup, kedaluwarsa, velocity, dan akhir promo mengikuti jam ini, dan jam tetap berjalan dari waktu yang dipilih.
+        Dengan `21:00`, `schedule:work` atau `POST /api/demo/trigger-rollback` (`force_all: false`) me-rollback promo yang berakhir.
+
+        Kembali ke jam asli dengan `live`, atau otomatis setelah 12 jam. `created_at` dan `updated_at` selalu memakai jam asli.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  type: string
+                  enum: [live, simulated]
+                time:
+                  type: string
+                  description: Jam WIB hari ini (`HH:MM`). Wajib untuk `simulated`.
+                  example: "15:00"
+      responses:
+        "400":
+          $ref: "#/components/responses/InvalidBody"
+        "200":
+          description: Jam toko tersimpan
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, store_time]
+                properties:
+                  mode:
+                    type: string
+                    enum: [live, simulated]
+                  store_time:
+                    type: string
+                    format: date-time
+        "422":
+          description: Validasi gagal
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+
   /api/demo/reset-scenario:
     post:
       tags: [Demo]
@@ -680,6 +728,7 @@ paths:
         - Batch Almond Croissant yang aktif diganti satu batch baru: 14 unit, kedaluwarsa 6 jam lagi.
         - Penjualan croissant hari ini diganti: 1 unit untuk `rainy_tuesday`, 18 unit untuk `sunny_saturday`.
         - Mode cuaca menjadi `heavy_rain` atau `sunny`.
+        - Di luar 10:00-18:00 WIB, jam toko dipindah ke 15:00 seperti `PUT /api/demo/clock`, jadi demo bisa jalan kapan saja.
 
         Batch produk lain tidak diubah, jadi `POST /api/agent/runs` juga menganalisis batch itu kalau kedaluwarsa dalam 6 jam.
       requestBody:
@@ -702,12 +751,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [message, preset]
+                required: [message, preset, store_time]
                 properties:
                   message:
                     type: string
                   preset:
                     type: string
+                  store_time:
+                    type: string
+                    format: date-time
+                    description: Jam toko setelah reset
         "422":
           description: Validasi gagal
           content:

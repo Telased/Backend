@@ -26,8 +26,6 @@ const (
 	bundleClearanceShare    = 0.75
 	bundleFullDiscountPct   = 15.0
 
-	maxDiscountPct = 50.0
-
 	// MaxPriceRp is the largest amount the decimal(12, 2) price columns can store.
 	MaxPriceRp = 9_999_999_999.99
 )

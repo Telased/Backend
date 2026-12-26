@@ -17,6 +17,7 @@ import (
 
 	"app/actions"
 	"app/models"
+	"app/services"
 )
 
 const (
@@ -33,7 +34,7 @@ Langkah:
 5. Kalau tidak, ajukan 2 sampai 5 opsi berbeda dengan stage_action_plan. Opsi pertama adalah rekomendasimu dan net_margin_recovery_rp-nya harus positif; utamakan BUNDLE yang positif. Kalau tidak ada pasangan yang cocok, ajukan MARKDOWN dengan harga berbeda.
 
 Aturan:
-- Diskon maksimal 50% dari harga dasar (untuk BUNDLE, dari jumlah harga dasar kedua produk), dan harga akhir harus di atas biaya kemasan.
+- Diskon maksimal %v%% dari harga dasar (untuk BUNDLE, dari jumlah harga dasar kedua produk), dan harga akhir harus di atas biaya kemasan.
 - Jangan menghitung uang sendiri. Pakai angka rupiah dari hasil tool.
 - Kalau tool menolak, perbaiki semua masalah yang disebut, lalu coba lagi.
 - Langkahmu terbatas. Panggil beberapa tool sekaligus kalau bisa. get_expiring_batches hanya perlu untuk melihat batch lain.
@@ -100,7 +101,7 @@ func decide(ctx context.Context, planID int64) (err error) {
 		Temperature(clearanceTemperature).
 		MaxSteps(clearanceMaxSteps).
 		ToolConcurrency(1).
-		Instructions(clearanceInstructions).
+		Instructions(fmt.Sprintf(clearanceInstructions, services.From(ctx).Store.MaxDiscountPct)).
 		Tools(clearanceTools(plan.ID, plan.BatchID)...).
 		RepairUnknownTools(true).
 		RepairToolCall(auditRejectedCall(planID)).

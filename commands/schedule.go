@@ -3,12 +3,16 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"strconv"
+	"strings"
 
 	"go.laravel.com/schedule"
 
 	"app/actions"
 	"app/jobs"
+	"app/services"
 )
 
 func Schedule(ctx context.Context, s *schedule.Schedule) {
@@ -21,8 +25,16 @@ func Schedule(ctx context.Context, s *schedule.Schedule) {
 
 	s.Call("close-stale-plans", actions.CloseStalePlans).EveryMinute()
 
-	// 15:00 and 17:00 WIB, because the scheduler uses UTC...
-	s.Call("clearance-analysis", RunScheduledClearance).TwiceDaily(8, 10)
+	s.Call("clearance-analysis", RunScheduledClearance).Cron(clearanceCron(services.From(ctx).Store.ClearanceHours))
+}
+
+// clearanceCron converts hours in WIB to the scheduler's UTC.
+func clearanceCron(hours []int) string {
+	utc := make([]string, len(hours))
+	for i, hour := range hours {
+		utc[i] = strconv.Itoa((hour + 24 - 7) % 24)
+	}
+	return fmt.Sprintf("0 %s * * *", strings.Join(utc, ","))
 }
 
 func RunScheduledClearance(ctx context.Context) error {

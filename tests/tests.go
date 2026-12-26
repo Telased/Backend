@@ -45,6 +45,10 @@ func New(t testing.TB, with ...laraveltest.Option) *laraveltest.Client {
 			"WORKFLOW_STORE":       "memory",
 			// Nothing listens there, so a test that forgets the weather fake can't reach Open-Meteo...
 			"WEATHER_BASE_URL": "http://127.0.0.1:1",
+			// The developer's own store rules would change what the tests expect...
+			"STORE_MAX_DISCOUNT_PCT": "",
+			"CLEARANCE_WINDOW_HOURS": "",
+			"CLEARANCE_HOURS":        "",
 		}),
 		withoutAIProviders,
 		laraveltest.RefreshDatabase,

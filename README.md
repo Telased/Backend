@@ -46,6 +46,7 @@ An AI agent analyzes batches that are about to expire using their stock, live vs
 │   ├── agentruns/            # POST /api/agent/runs
 │   ├── approvalcards/        # GET /api/approval-cards
 │   ├── auditlogs/            # GET /api/audit-logs
+│   ├── democlocks/           # PUT /api/demo/clock
 │   ├── demoscenarios/        # POST /api/demo/reset-scenario
 │   ├── demoweathers/         # PUT /api/demo/weather-mode
 │   ├── expiringbatches/      # GET /api/tools/expiring-batches
@@ -108,6 +109,11 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 WEATHER_BASE_URL=https://api.open-meteo.com
 STORE_LATITUDE=-6.5944
 STORE_LONGITUDE=106.7892
+
+# Optional store rules, with their defaults. CLEARANCE_HOURS is in WIB.
+STORE_MAX_DISCOUNT_PCT=50
+CLEARANCE_WINDOW_HOURS=6
+CLEARANCE_HOURS=15,17
 ```
 
 The store location defaults to Bogor. Never commit `.env`.
@@ -185,6 +191,7 @@ Poll `GET /api/plans/{plan}` until the status is no longer `analyzing`. It becom
 | `POST` | `/api/demo/trigger-rollback` | Manually trigger rollback (`force_all` defaults to `true`) |
 | `POST` | `/api/demo/reset-scenario` | Reset to the `rainy_tuesday` or `sunny_saturday` preset |
 | `PUT` | `/api/demo/weather-mode` | Use `heavy_rain`, `sunny`, or `live` weather |
+| `PUT` | `/api/demo/clock` | Move the store clock, such as `{"mode":"simulated","time":"15:00"}`, or go back with `{"mode":"live"}` |
 | `GET` | `/api/audit-logs?action_name=...` | Latest 100 immutable audit log entries |
 
 List all registered routes and scheduled tasks at any time:
@@ -198,7 +205,7 @@ go run . schedule:list
 
 ## Demo
 
-Run it between 10:00 and 18:00 WIB with `serve` and `queue:work` started. The commands are for PowerShell.
+It runs at any hour, with `serve` and `queue:work` started. A reset outside 10:00 to 18:00 WIB moves the store clock to 15:00. The commands are for PowerShell.
 
 1. Reset to a scenario:
 
@@ -220,7 +227,9 @@ Start the run within two hours of the reset, because only the last 3 hours of sa
 
 It does not touch other products' batches, so a run also analyzes those that expire within 6 hours. Right after seeding that is Pain au Chocolat, and from an hour later Cinnamon Roll too. They have no sales today, so they can get a promo plan even in `sunny_saturday`. Find the croissant's plan by its `batch_id`.
 
-The reset leaves the weather overridden. Send `{"mode":"live"}` to `PUT /api/demo/weather-mode` to return to Open-Meteo.
+The reset leaves the weather overridden. Send `{"mode":"live"}` to `PUT /api/demo/weather-mode` to return to Open-Meteo, and to `PUT /api/demo/clock` to return to the real time. A moved clock also returns by itself after 12 hours.
+
+To show the closing-time rollback, set the clock to `21:00` with `schedule:work` running, or call `POST /api/demo/trigger-rollback`.
 
 ---
 

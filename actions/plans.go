@@ -8,23 +8,15 @@ import (
 	"strings"
 	"time"
 
-	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/numeric"
 
 	"app/models"
+	"app/services"
 )
 
 var ErrUnauthorizedExecution = errors.New("eksekusi diblokir: plan belum disetujui")
-
-func JakartaNow(ctx context.Context) (time.Time, *time.Location, error) {
-	loc, err := time.LoadLocation("Asia/Jakarta")
-	if err != nil {
-		return time.Time{}, nil, fmt.Errorf("load Asia/Jakarta location: %w", err)
-	}
-	return date.Now(ctx).In(loc), loc, nil
-}
 
 func ValidateGuardrails(ctx context.Context, batch *models.InventoryBatch, payload map[string]any) ([]string, error) {
 	if batch == nil || batch.MenuItem == nil {
@@ -80,8 +72,8 @@ func ValidateGuardrails(ctx context.Context, batch *models.InventoryBatch, paylo
 		discountPct = ((baseTotal - proposedPrice) / baseTotal) * 100
 	}
 
-	if discountPct > maxDiscountPct {
-		errs = append(errs, "Diskon melebihi batas maksimal 50%.")
+	if limit := services.From(ctx).Store.MaxDiscountPct; discountPct > limit {
+		errs = append(errs, fmt.Sprintf("Diskon melebihi batas maksimal %v%%.", limit))
 	}
 	if proposedPrice <= minFloor {
 		errs = append(errs, fmt.Sprintf("Harga akhir harus di atas packaging_cost (Rp %.2f).", minFloor))

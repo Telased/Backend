@@ -6,6 +6,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/actions"
+	"app/services"
 )
 
 type Query struct {
@@ -20,7 +21,7 @@ type Response struct {
 }
 
 func Index(r *web.Request) *web.Response {
-	query := Query{HoursAhead: 6}
+	query := Query{HoursAhead: services.From(r).Store.ClearanceWindowHours}
 	if err := r.QueryInto(&query); err != nil {
 		return web.Fail(err)
 	}
