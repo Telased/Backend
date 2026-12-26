@@ -47,6 +47,12 @@ func Store(r *web.Request) *web.Response {
 			return err
 		}
 
+		if _, err := model.Query[models.AgentActionPlan]().
+			WhereEq("status", models.PlanStatusPendingApproval).
+			Update(ctx, db.Values{"status": models.PlanStatusRolledBack}); err != nil {
+			return err
+		}
+
 		croissant, err := model.Query[models.MenuItem]().
 			WhereEq("sku_code", "PST-ALM").
 			First(ctx)

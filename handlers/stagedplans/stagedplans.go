@@ -55,6 +55,9 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	closingTime := time.Date(now.Year(), now.Month(), now.Day(), 21, 0, 0, 0, loc)
+	if !closingTime.After(now) {
+		closingTime = closingTime.AddDate(0, 0, 1)
+	}
 	revertAt := closingTime
 	if input.RevertAt != nil {
 		parsed := input.RevertAt.In(loc)

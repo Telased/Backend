@@ -1,9 +1,13 @@
 package posmenus
 
 import (
+	"math"
+	"time"
+
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
+	"app/actions"
 	"app/models"
 )
 
@@ -77,8 +81,31 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	now, loc, err := actions.JakartaNow(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+
+	promoTx, err := model.Query[models.PosTransaction]().
+		WhereNotNull("promo_id").
+		WhereGe("sold_at", startOfDay).
+		Get(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	var promoSoldCount int64
+	var recoveredRevenueRp float64
+	for _, tx := range promoTx {
+		promoSoldCount += tx.QTY
+		recoveredRevenueRp += float64(tx.QTY) * tx.UnitPriceSold.Float64()
+	}
+
 	return web.JSON(map[string]any{
-		"menu":              menu,
-		"active_promotions": activePromos,
+		"menu":                 menu,
+		"active_promotions":    activePromos,
+		"recovered_revenue_rp": math.Round(recoveredRevenueRp*100) / 100,
+		"promo_sold_count":     promoSoldCount,
 	})
 }
