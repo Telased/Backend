@@ -49,8 +49,8 @@ paths:
           description: Jendela waktu ke depan dalam jam
           schema:
             type: integer
-            default: 6
-            example: 6
+            default: 8
+            example: 8
       responses:
         "200":
           description: OK
@@ -365,6 +365,14 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/ActivePromotion"
+                  recovered_revenue_rp:
+                    type: number
+                    description: Total pendapatan dari transaksi promo hari ini (Asia/Jakarta)
+                    example: 72000
+                  promo_sold_count:
+                    type: integer
+                    description: Total unit terjual melalui promo hari ini (Asia/Jakarta)
+                    example: 3
 
   /api/pos/simulate-sale:
     post:
@@ -394,6 +402,15 @@ paths:
       responses:
         "201":
           description: Simulasi penjualan berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  transaction:
+                    $ref: "#/components/schemas/PosTransaction"
         "422":
           description: Validasi gagal atau stok tidak mencukupi
 
@@ -532,7 +549,14 @@ components:
           type: string
           enum: [BUNDLE, MARKDOWN]
         proposed_price: { type: number, minimum: 0 }
-        bundle_sku_id: { type: integer, nullable: true }
+        bundle_sku_id:
+          type: integer
+          nullable: true
+          description: Alias lama untuk paired_sku_id (tetap didukung)
+        paired_sku_id:
+          type: integer
+          nullable: true
+          description: ID menu_items pasangan untuk strategi BUNDLE
         expected_sell_through_pct: { type: number, minimum: 0, maximum: 100, nullable: true }
 
     SimulatePricingResponse:
@@ -593,6 +617,19 @@ components:
         unit_cogs: { type: number }
         gross_margin_pct: { type: number }
         remaining_stock: { type: integer, nullable: true }
+
+    PosTransaction:
+      type: object
+      properties:
+        id: { type: integer }
+        sku_id: { type: integer }
+        qty: { type: integer }
+        unit_price_sold:
+          type: string
+          description: Desimal terformat (numeric.Decimal)
+        promo_id: { type: integer, nullable: true }
+        weather_condition: { type: string, nullable: true }
+        sold_at: { type: string, format: date-time }
 
     ActivePromotion:
       type: object

@@ -37,7 +37,7 @@ type Response struct {
 }
 
 func Index(r *web.Request) *web.Response {
-	query := Query{HoursAhead: 6}
+	query := Query{HoursAhead: 8}
 	if err := r.QueryInto(&query); err != nil {
 		return web.Fail(err)
 	}

@@ -18,6 +18,7 @@ type Input struct {
 	StrategyType           string   `json:"strategy_type"`
 	ProposedPrice          float64  `json:"proposed_price"`
 	BundleSKUID            *int64   `json:"bundle_sku_id"`
+	PairedSKUID            *int64   `json:"paired_sku_id"`
 	ExpectedSellThroughPct *float64 `json:"expected_sell_through_pct"`
 }
 
@@ -27,6 +28,7 @@ func (f *Input) Rules() validation.Rules {
 		rule.Field(&f.StrategyType, rule.Required, rule.In("BUNDLE", "MARKDOWN")),
 		rule.Field(&f.ProposedPrice, rule.Required, rule.Min(0)),
 		rule.Field(&f.BundleSKUID, rule.Exists("menu_items", "id")),
+		rule.Field(&f.PairedSKUID, rule.Exists("menu_items", "id")),
 		rule.Field(&f.ExpectedSellThroughPct, rule.Min(0), rule.Max(100)),
 	)
 }
@@ -52,9 +54,14 @@ func Store(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	if input.StrategyType == "BUNDLE" && input.BundleSKUID == nil {
+	pairedSKUID := input.PairedSKUID
+	if pairedSKUID == nil {
+		pairedSKUID = input.BundleSKUID
+	}
+
+	if input.StrategyType == "BUNDLE" && pairedSKUID == nil {
 		return web.JSON(map[string]any{
-			"message": "bundle_sku_id wajib diisi untuk strategi BUNDLE.",
+			"message": "paired_sku_id (atau bundle_sku_id) wajib diisi untuk strategi BUNDLE.",
 		}).WithStatus(http.StatusUnprocessableEntity)
 	}
 
@@ -93,7 +100,7 @@ func Store(r *web.Request) *web.Response {
 			guardrailErrors = append(guardrailErrors, fmt.Sprintf("Harga jual harus di atas packaging_cost (Rp %.2f).", minFloor))
 		}
 	} else {
-		paired, err := model.Find[models.MenuItem](r, *input.BundleSKUID)
+		paired, err := model.Find[models.MenuItem](r, *pairedSKUID)
 		if err != nil {
 			return web.Fail(err)
 		}
