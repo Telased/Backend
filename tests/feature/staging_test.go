@@ -289,7 +289,6 @@ func TestStageRejectsUnsellableBatches(t *testing.T) {
 		"cleared":  {f.now, db.Values{"status": models.StatusCleared}, "Batch tidak aktif (status: cleared)."},
 		"expired":  {f.now, db.Values{"expires_at": f.now.Add(-time.Hour)}, "Batch sudah kedaluwarsa."},
 		"sold out": {f.now, db.Values{"remaining_qty": 0}, "Stok batch sudah habis."},
-		"closed":   {f.now.Add(6*time.Hour + 30*time.Minute), nil, "Toko sudah tutup (pukul 21:00 WIB)."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f.client.TravelTo(tc.now)
@@ -314,6 +313,28 @@ func TestStageRejectsUnsellableBatches(t *testing.T) {
 				t.Errorf("simulate: expected %q, got %q", tc.err, body.Errors)
 			}
 		})
+	}
+}
+
+func TestPlansStagedAfterClosingRunUntilTheNextClosing(t *testing.T) {
+	f := newStagingFixture(t, 65)
+	closing := f.now.Add(6 * time.Hour)
+	f.update(t, &f.batch, db.Values{"expires_at": closing.Add(12 * time.Hour)})
+
+	for _, now := range []time.Time{closing, closing.Add(time.Hour)} {
+		f.client.TravelTo(now)
+		f.client.PostJSON(simulatePath, map[string]any{"batch_id": f.batch.ID, "strategy_type": "MARKDOWN", "proposed_price": 24000}).AssertOK()
+
+		plan := f.stage(t, f.input(f.markdown(), f.bundle()))
+		if tomorrow := closing.AddDate(0, 0, 1); !plan.RevertAt.Equal(tomorrow) {
+			t.Errorf("expected a plan staged at %v to end at %v, got %v", now, tomorrow, plan.RevertAt)
+		}
+		if now.Equal(closing) {
+			f.client.PostJSON(fmt.Sprintf("/api/plans/%d/reject", plan.ID), nil).AssertOK()
+			continue
+		}
+		f.client.PostJSON(f.decisions(plan.ID)[0].path, nil).AssertOK()
+		f.client.AssertDatabaseHas("menu_items", db.Values{"id": f.pastry.ID, "active_price": 24000})
 	}
 }
 

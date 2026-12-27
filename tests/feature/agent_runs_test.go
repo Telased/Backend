@@ -103,7 +103,7 @@ func TestAgentRunQueuesOneAnalysisPerExpiringBatch(t *testing.T) {
 	f := newStagingFixture(t, 65)
 	queued := queuetest.New(f.client)
 	sooner := f.addBatch(t, f.beverage.ID, f.now.Add(time.Hour))
-	f.addBatch(t, f.beverage.ID, f.now.Add(6*time.Hour+time.Minute))
+	f.addBatch(t, f.beverage.ID, f.now.Add(8*time.Hour+time.Minute))
 
 	assertAnalyzed(t, f, queued, f.startRun(t), sooner.ID, f.batch.ID)
 }

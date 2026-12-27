@@ -58,8 +58,8 @@ paths:
           description: Jendela waktu ke depan dalam jam. Nilai yang bukan angka diganti default.
           schema:
             type: integer
-            default: 6
-            example: 6
+            default: 8
+            example: 8
       responses:
         "200":
           description: OK
@@ -222,8 +222,8 @@ paths:
                 $ref: "#/components/schemas/Projection"
         "422":
           description: >-
-            Validasi gagal, pasangan kosong untuk strategi `BUNDLE`, `paired_sku_id` dan `bundle_sku_id` berbeda,
-            atau batch tidak bisa dijual (tidak aktif, kedaluwarsa, habis, atau sudah lewat 21:00 WIB)
+            Validasi gagal, pasangan kosong untuk strategi `BUNDLE`,
+            atau batch tidak bisa dijual (tidak aktif, kedaluwarsa, atau habis)
           content:
             application/json:
               schema:
@@ -234,7 +234,7 @@ paths:
       tags: [Agent Runs]
       summary: Mulai analisis AI untuk batch yang hampir kedaluwarsa
       description: |
-        Membuat satu plan `analyzing` dan satu job untuk **setiap** batch aktif yang kedaluwarsa dalam 6 jam.
+        Membuat satu plan `analyzing` dan satu job untuk **setiap** batch aktif yang kedaluwarsa dalam 8 jam.
         Batch dilewati kalau sudah punya plan `analyzing` atau `pending_approval`, punya promo aktif, atau produknya sedang
         kena markdown. Setiap job memanggil LLM asli, dan butuh proses `queue:work`.
 
@@ -346,7 +346,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "422":
           description: >-
-            Gagal validasi atau guardrail, termasuk kurang dari 2 opsi, batch tidak bisa dijual, toko tutup, atau produk
+            Gagal validasi atau guardrail, termasuk kurang dari 2 opsi, batch tidak bisa dijual, atau produk
             masih laku sehingga harga normal wajib ditahan
           content:
             application/json:
@@ -419,7 +419,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >-
-            Status plan bukan `pending_approval`, batch tidak bisa dijual, waktu promo sudah berakhir, toko tutup,
+            Status plan bukan `pending_approval`, batch tidak bisa dijual, waktu promo sudah berakhir,
             atau opsi markdown untuk produk yang sudah kena markdown lain
           content:
             application/json:
@@ -467,7 +467,7 @@ paths:
                 $ref: "#/components/schemas/Error"
         "409":
           description: >-
-            Status plan bukan `pending_approval`, batch tidak bisa dijual, waktu promo sudah berakhir, toko tutup,
+            Status plan bukan `pending_approval`, batch tidak bisa dijual, waktu promo sudah berakhir,
             atau opsi markdown untuk produk yang sudah kena markdown lain
           content:
             application/json:
@@ -550,6 +550,14 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/ActivePromotion"
+                  recovered_revenue_rp:
+                    type: number
+                    description: Total pendapatan dari transaksi promo hari ini (Asia/Jakarta)
+                    example: 72000
+                  promo_sold_count:
+                    type: integer
+                    description: Total unit terjual melalui promo hari ini (Asia/Jakarta)
+                    example: 3
 
   /api/pos/simulate-sale:
     post:
@@ -730,7 +738,7 @@ paths:
         - Mode cuaca menjadi `heavy_rain` atau `sunny`.
         - Di luar 10:00-18:00 WIB, jam toko dipindah ke 15:00 seperti `PUT /api/demo/clock`, jadi demo bisa jalan kapan saja.
 
-        Batch produk lain tidak diubah, jadi `POST /api/agent/runs` juga menganalisis batch itu kalau kedaluwarsa dalam 6 jam.
+        Batch produk lain tidak diubah, jadi `POST /api/agent/runs` juga menganalisis batch itu kalau kedaluwarsa dalam 8 jam.
       requestBody:
         required: true
         content:
@@ -932,7 +940,7 @@ components:
         bundle_sku_id:
           type: [integer, "null"]
           deprecated: true
-          description: Nama lama `paired_sku_id`. Kalau keduanya diisi, nilainya harus sama.
+          description: Nama lama `paired_sku_id`. Kalau keduanya diisi, `paired_sku_id` yang dipakai.
         expected_sell_through_pct:
           type: [number, "null"]
           minimum: 0
@@ -1026,7 +1034,7 @@ components:
         revert_at:
           type: [string, "null"]
           format: date-time
-          description: Harus setelah sekarang. Default dan maksimalnya 21:00 WIB hari ini.
+          description: Harus setelah sekarang. Default dan maksimalnya 21:00 WIB berikutnya, yaitu besok kalau plan diajukan mulai 21:00.
         weather_snapshot:
           type: object
           additionalProperties: true

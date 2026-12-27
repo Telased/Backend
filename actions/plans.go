@@ -149,6 +149,9 @@ func ExecuteApprovedPlan(ctx context.Context, plan *models.AgentActionPlan) erro
 	}
 
 	revertAt := time.Date(now.Year(), now.Month(), now.Day(), 21, 0, 0, 0, loc)
+	if !revertAt.After(now) {
+		revertAt = revertAt.AddDate(0, 0, 1)
+	}
 	if plan.RevertAt != nil {
 		revertAt = *plan.RevertAt
 	}

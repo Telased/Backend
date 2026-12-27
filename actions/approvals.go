@@ -126,7 +126,7 @@ func lockPendingPlan(ctx context.Context, planID, batchID int64, verb string) (*
 	if err != nil {
 		return nil, err
 	}
-	problems := SellingProblems(now, batch)
+	problems := BatchProblems(now, batch)
 	if promoEnded(now, plan) {
 		problems = append(problems, "Waktu promonya sudah berakhir.")
 	}

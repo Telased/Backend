@@ -43,11 +43,8 @@ func Store(r *web.Request) *web.Response {
 	if pairedSKUID == nil {
 		pairedSKUID = input.BundleSKUID
 	}
-	if input.BundleSKUID != nil && *input.BundleSKUID != *pairedSKUID {
-		return unprocessable("bundle_sku_id dan paired_sku_id harus sama jika keduanya diisi.")
-	}
 	if input.StrategyType == "BUNDLE" && pairedSKUID == nil {
-		return unprocessable("bundle_sku_id wajib diisi untuk strategi BUNDLE.")
+		return unprocessable("paired_sku_id (atau bundle_sku_id) wajib diisi untuk strategi BUNDLE.")
 	}
 
 	batch, err := model.Query[models.InventoryBatch]().
@@ -65,7 +62,7 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if problems := actions.SellingProblems(now, &batch); len(problems) > 0 {
+	if problems := actions.BatchProblems(now, &batch); len(problems) > 0 {
 		return web.JSON(map[string]any{
 			"message": "Batch tidak bisa disimulasikan.",
 			"errors":  problems,

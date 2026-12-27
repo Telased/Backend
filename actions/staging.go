@@ -87,7 +87,7 @@ func StagePlan(ctx context.Context, in StageInput) (*models.AgentActionPlan, err
 			options[i].Projection = &projection
 		}
 
-		revertAt := closingTime(now)
+		revertAt := nextClosingTime(now)
 		if in.RevertAt != nil && in.RevertAt.Before(revertAt) {
 			revertAt = *in.RevertAt
 		}
@@ -244,7 +244,10 @@ func (o PlanOption) sameOffer(other PlanOption) bool {
 }
 
 func stagingProblems(ctx context.Context, now time.Time, batch *models.InventoryBatch, in StageInput, options []PlanOption) ([]string, error) {
-	problems := SellingProblems(now, batch)
+	problems := BatchProblems(now, batch)
+	if in.PlanID != 0 {
+		problems = SellingProblems(now, batch)
+	}
 	if batch.RemainingQty > 0 && in.Demand.ShouldHold(batch.RemainingQty) {
 		problems = append(problems, "Produk masih laku dan stok diproyeksikan habis dengan harga normal: wajib Hold Full Price.")
 	}

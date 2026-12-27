@@ -110,17 +110,23 @@ func unitsSoldFirst(ctx context.Context, batch *models.InventoryBatch, now time.
 	return units, nil
 }
 
-// SellingProblems explains why a batch can't be sold at now, which must be in the store's time zone.
+// SellingProblems adds to BatchProblems that the store is closed at now, which must be in the store's time zone.
 func SellingProblems(now time.Time, batch *models.InventoryBatch) []string {
+	problems := BatchProblems(now, batch)
+	if storeClosed(now) {
+		problems = append(problems, fmt.Sprintf("Toko sudah tutup (pukul %d:00 WIB).", storeClosingHour))
+	}
+	return problems
+}
+
+// BatchProblems explains why a batch can't be promoted. People may plan the next day's promos after closing time.
+func BatchProblems(now time.Time, batch *models.InventoryBatch) []string {
 	var problems []string
 	if batch.Status != models.StatusActive {
 		problems = append(problems, fmt.Sprintf("Batch tidak aktif (status: %s).", batch.Status))
 	}
 	if !batch.ExpiresAt.After(now) {
 		problems = append(problems, "Batch sudah kedaluwarsa.")
-	}
-	if storeClosed(now) {
-		problems = append(problems, fmt.Sprintf("Toko sudah tutup (pukul %d:00 WIB).", storeClosingHour))
 	}
 	if batch.RemainingQty <= 0 {
 		problems = append(problems, "Stok batch sudah habis.")
@@ -224,6 +230,15 @@ func simulatePricing(ctx context.Context, batch *models.InventoryBatch, opt Plan
 
 func closingTime(now time.Time) time.Time {
 	return time.Date(now.Year(), now.Month(), now.Day(), storeClosingHour, 0, 0, 0, now.Location())
+}
+
+// nextClosingTime is tomorrow's once the store has closed.
+func nextClosingTime(now time.Time) time.Time {
+	closing := closingTime(now)
+	if storeClosed(now) {
+		return closing.AddDate(0, 0, 1)
+	}
+	return closing
 }
 
 func storeClosed(now time.Time) bool {

@@ -330,7 +330,7 @@ func TestAgentToolHoldsUnsellableBatches(t *testing.T) {
 	f.client.TravelTo(f.now.Add(7 * time.Hour))
 
 	f.assertFailed(f.call("simulate_pricing_plan", map[string]any{"strategy_type": "MARKDOWN", "proposed_price": 24000}),
-		"Batch sudah kedaluwarsa. Toko sudah tutup (pukul 21:00 WIB). Stok batch sudah habis.", 1, "simulate_pricing_plan")
+		"Batch sudah kedaluwarsa. Stok batch sudah habis. Toko sudah tutup (pukul 21:00 WIB).", 1, "simulate_pricing_plan")
 	if got := f.call("hold_full_price", map[string]any{"reasoning_summary": "Stok habis dan toko tutup."}); got.Output["status"] != "no_action" {
 		t.Errorf("expected a hold, got %+v", got)
 	}

@@ -19,7 +19,7 @@ type Store struct {
 func newStore(env *config.Env) Store {
 	return Store{
 		MaxDiscountPct:       env.Value("STORE_MAX_DISCOUNT_PCT", 50, discountPct),
-		ClearanceWindowHours: env.Value("CLEARANCE_WINDOW_HOURS", 6, hourBetween(1, 24)),
+		ClearanceWindowHours: env.Value("CLEARANCE_WINDOW_HOURS", 8, hourBetween(1, 24)),
 		ClearanceHours:       env.Value("CLEARANCE_HOURS", []int{15, 17}, openingHours),
 	}
 }

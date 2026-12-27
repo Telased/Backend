@@ -112,7 +112,7 @@ STORE_LONGITUDE=106.7892
 
 # Optional store rules, with their defaults. CLEARANCE_HOURS is in WIB.
 STORE_MAX_DISCOUNT_PCT=50
-CLEARANCE_WINDOW_HOURS=6
+CLEARANCE_WINDOW_HOURS=8
 CLEARANCE_HOURS=15,17
 ```
 
@@ -146,7 +146,7 @@ Run each in its own terminal:
 | `go run . queue:work` | Runs the agent. Without it, plans stay `analyzing` and fail after 10 minutes |
 | `go run . schedule:work` | Rolls back ended promos and closes stale plans every minute, and starts the clearance analysis at 15:00 and 17:00 WIB |
 
-> **Cost:** with `queue:work` running, `schedule:work` calls the real LLM at 15:00 and 17:00 WIB. Each run, scheduled or manual, analyzes **every** batch that expires within 6 hours, one agent run per batch. Batches with an open plan or an active promo are skipped, and so are all batches of a product that is marked down.
+> **Cost:** with `queue:work` running, `schedule:work` calls the real LLM at 15:00 and 17:00 WIB. Each run, scheduled or manual, analyzes **every** batch that expires within 8 hours, one agent run per batch. Batches with an open plan or an active promo are skipped, and so are all batches of a product that is marked down.
 
 ---
 
@@ -225,7 +225,7 @@ It runs at any hour, with `serve` and `queue:work` started. A reset outside 10:0
 
 Start the run within two hours of the reset, because only the last 3 hours of sales count. A reset can be repeated: it fails undecided plans (audit action `demo_reset`), rolls back every active promo, and restores all prices.
 
-It does not touch other products' batches, so a run also analyzes those that expire within 6 hours. Right after seeding that is Pain au Chocolat, and from an hour later Cinnamon Roll too. They have no sales today, so they can get a promo plan even in `sunny_saturday`. Find the croissant's plan by its `batch_id`.
+It does not touch other products' batches, so a run also analyzes those that expire within 8 hours. Right after seeding those are Pain au Chocolat and Cinnamon Roll. They have no sales today, so they can get a promo plan even in `sunny_saturday`. Find the croissant's plan by its `batch_id`.
 
 The reset leaves the weather overridden. Send `{"mode":"live"}` to `PUT /api/demo/weather-mode` to return to Open-Meteo, and to `PUT /api/demo/clock` to return to the real time. A moved clock also returns by itself after 12 hours.
 
@@ -280,9 +280,9 @@ curl http://127.0.0.1:8000/api/pos/menu
 2. **Price Range:** The final price must be above `packaging_cost` and below the base price (both combined for bundles).
 3. **Two Options:** A staged plan needs 2 to 5 different options, and a bundle needs another product as its pair.
 4. **Hold Full Price:** A product that sells at least as fast as usual (`velocity_ratio >= 1.0`) and is projected to sell out cannot get a staged promo. A manager may still discount it by modifying an open plan.
-5. **Sellable Batches Only:** The batch must be active, in stock, and not expired, and the store must be open (before 21:00 WIB). This is checked again on approval.
+5. **Sellable Batches Only:** The batch must be active, in stock, and not expired. This is checked again on approval. The agent also needs the store to be open (before 21:00 WIB).
 6. **One Plan per Batch:** A batch with an open plan or an active promo can't get another plan, and a product can't have two active markdowns.
 7. **Strict Approval Gate:** Only `approved` or `modified_and_approved` plans execute. The agent has no tool to approve plans or change prices.
-8. **Mandatory Rollback Window:** `revert_at` defaults to **21:00 WIB**, which is also its maximum.
+8. **Mandatory Rollback Window:** `revert_at` defaults to the next **21:00 WIB**, which is also its maximum. A plan staged after closing time runs until 21:00 the next day.
 9. **Backend Math:** Projections, weather, and velocity are always computed by the backend, never taken from the client or the LLM.
 10. **Immutable Audit Trail:** `ExecutionAuditLog` rejects updates and deletes at the model hook level (`Updating` / `Deleting`).

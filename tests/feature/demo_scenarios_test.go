@@ -175,7 +175,7 @@ func TestDemoScenarioLeavesOtherExpiringBatchesToTheRun(t *testing.T) {
 	f := newDemoFixture(t, 15)
 	queued := queuetest.New(f.client)
 	sooner := f.addBatch(t, f.beverage.ID, f.now.Add(5*time.Hour))
-	later := f.addBatch(t, f.beverage.ID, f.now.Add(7*time.Hour))
+	later := f.addBatch(t, f.beverage.ID, f.now.Add(9*time.Hour))
 
 	croissant := f.reset(t, sunnySaturday)
 	assertAnalyzed(t, f, queued, f.startRun(t), sooner.ID, croissant.ID)

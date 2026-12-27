@@ -401,6 +401,7 @@ func TestSimulatePricingUsesVelocityAndWeather(t *testing.T) {
 		{"bundle_sku_id": beverage.ID},
 		{"paired_sku_id": beverage.ID},
 		{"bundle_sku_id": beverage.ID, "paired_sku_id": beverage.ID},
+		{"bundle_sku_id": pastry.ID, "paired_sku_id": beverage.ID},
 	} {
 		input := map[string]any{"batch_id": batch.ID, "strategy_type": "BUNDLE", "proposed_price": 45000}
 		for field, id := range pairs {
@@ -442,7 +443,7 @@ func TestSimulatePricingRejectsInvalidPairs(t *testing.T) {
 	client := newWeatherClient(t, nil)
 	travelToAfternoon(t, client)
 	provider := fakeForecast(client, forecast(0))
-	pastry, beverage, batch := seedTestMenuAndBatch(t, client.Context())
+	_, _, batch := seedTestMenuAndBatch(t, client.Context())
 	bundle := map[string]any{"batch_id": batch.ID, "strategy_type": "BUNDLE", "proposed_price": 45000}
 
 	var missing struct {
@@ -452,16 +453,12 @@ func TestSimulatePricingRejectsInvalidPairs(t *testing.T) {
 	if err := json.Unmarshal([]byte(resp.Body), &missing); err != nil {
 		t.Fatal(err)
 	}
-	if missing.Message != "bundle_sku_id wajib diisi untuk strategi BUNDLE." {
+	if missing.Message != "paired_sku_id (atau bundle_sku_id) wajib diisi untuk strategi BUNDLE." {
 		t.Errorf("unexpected message %q", missing.Message)
 	}
 
 	bundle["paired_sku_id"] = -1
 	client.PostJSON(simulatePath, bundle).AssertStatus(http.StatusUnprocessableEntity).AssertInvalid("paired_sku_id")
-
-	bundle["paired_sku_id"] = beverage.ID
-	bundle["bundle_sku_id"] = pastry.ID
-	client.PostJSON(simulatePath, bundle).AssertStatus(http.StatusUnprocessableEntity)
 	provider.AssertNothingSent()
 }
 
@@ -478,7 +475,6 @@ func TestSimulatePricingRejectsUnsellableBatches(t *testing.T) {
 	}{
 		"not active": {afternoon, afternoon.Add(time.Hour), models.StatusCleared, "Batch tidak aktif (status: cleared)."},
 		"expired":    {afternoon, afternoon, models.StatusActive, "Batch sudah kedaluwarsa."},
-		"closed":     {afternoon.Add(6 * time.Hour), afternoon.Add(8 * time.Hour), models.StatusActive, "Toko sudah tutup (pukul 21:00 WIB)."},
 	} {
 		client.TravelTo(tc.now)
 		if err := model.Update(client.Context(), &batch, db.Values{"expires_at": tc.expiresAt, "status": tc.status}); err != nil {
