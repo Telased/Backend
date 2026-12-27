@@ -117,7 +117,9 @@ func TestHighMarginPairingsFiltersByMargin(t *testing.T) {
 }
 
 func TestSimulatePricingGuardrails(t *testing.T) {
-	client := tests.New(t)
+	client := newWeatherClient(t, nil)
+	travelToAfternoon(t, client)
+	fakeForecast(client, forecast(0))
 	_, _, batch := seedTestMenuAndBatch(t, client.Context())
 
 	// Diskon 25% (Rp 32.000 -> Rp 24.000) harus lolos guardrail
@@ -157,8 +159,10 @@ func TestSimulatePricingGuardrails(t *testing.T) {
 }
 
 func TestPlanLifecycleStageApproveAndRollback(t *testing.T) {
-	client := tests.New(t)
-	pastry, _, batch := seedTestMenuAndBatch(t, client.Context())
+	client := newWeatherClient(t, nil)
+	travelToAfternoon(t, client)
+	fakeForecast(client, forecast(65))
+	pastry, beverage, batch := seedTestMenuAndBatch(t, client.Context())
 
 	// 1. Stage plan
 	stageResp := client.PostJSON("/api/plans/stage", map[string]any{
@@ -171,6 +175,12 @@ func TestPlanLifecycleStageApproveAndRollback(t *testing.T) {
 				"strategy_type":  "MARKDOWN",
 				"title":          "Flash Sale Almond Croissant",
 				"proposed_price": 24000,
+			},
+			{
+				"strategy_type":  "BUNDLE",
+				"title":          "Paket Hujan",
+				"proposed_price": 45000,
+				"paired_sku_id":  beverage.ID,
 			},
 		},
 	}).AssertStatus(http.StatusCreated)
@@ -255,6 +265,28 @@ func TestPosSimulateSaleDeductsStockFIFO(t *testing.T) {
 		"sku_id": pastry.ID,
 		"qty":    1,
 	}).AssertStatus(http.StatusUnprocessableEntity)
+}
+
+func TestPosSimulateSaleTakesOlderBatchOnSameExpiry(t *testing.T) {
+	client := tests.New(t)
+	pastry, _, older := seedTestMenuAndBatch(t, client.Context())
+	newer := models.InventoryBatch{
+		SKUID:        pastry.ID,
+		InitialQty:   14,
+		RemainingQty: 14,
+		UnitCogs:     older.UnitCogs,
+		BakedAt:      older.BakedAt,
+		ExpiresAt:    older.ExpiresAt,
+		Status:       models.StatusActive,
+	}
+	if err := model.Create(client.Context(), &newer); err != nil {
+		t.Fatal(err)
+	}
+
+	client.PostJSON("/api/pos/simulate-sale", map[string]any{"sku_id": pastry.ID, "qty": 3}).AssertStatus(http.StatusCreated)
+
+	client.AssertDatabaseHas("inventory_batches", db.Values{"id": older.ID, "remaining_qty": 11})
+	client.AssertDatabaseHas("inventory_batches", db.Values{"id": newer.ID, "remaining_qty": 14})
 }
 
 func TestExecutionAuditLogIsImmutable(t *testing.T) {

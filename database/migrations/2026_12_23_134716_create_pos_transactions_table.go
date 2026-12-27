@@ -15,7 +15,7 @@ func createPosTransactionsTable(ctx context.Context) error {
 		table.ForeignID("promo_id").Nullable().References("active_promotions").NullOnDelete()
 		table.String("weather_condition").Length(50).Nullable()
 		table.TimestampTZ("sold_at").UseCurrent()
-		
+
 		table.Index("sku_id", "sold_at").Name("idx_pos_sku_sold_at")
 	})
 }

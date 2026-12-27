@@ -16,8 +16,11 @@ func RollbackPromotions(ctx context.Context, forceAll bool) ([]int64, error) {
 		return nil, err
 	}
 
-	rolledBackIDs := make([]int64, 0)
-	err = db.Transaction(ctx, func(ctx context.Context) error {
+	var rolledBackIDs []int64
+	// An approval locks the menu item before it adds the promo, the opposite order...
+	err = db.TransactionWithAttempts(ctx, planLockAttempts, func(ctx context.Context) error {
+		rolledBackIDs = make([]int64, 0)
+
 		q := model.Query[models.ActivePromotion]().
 			With("agent_action_plan", "primary_sku").
 			WhereEq("is_active", true).

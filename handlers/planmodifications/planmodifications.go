@@ -1,11 +1,9 @@
 package planmodifications
 
 import (
-	"context"
-	"fmt"
+	"errors"
 	"net/http"
 
-	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/validation"
 	"go.laravel.com/validation/rule"
@@ -13,6 +11,7 @@ import (
 
 	"app/actions"
 	"app/models"
+	"app/services"
 )
 
 type Input struct {
@@ -28,7 +27,7 @@ func (f *Input) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.StrategyType, rule.Required, rule.In("BUNDLE", "MARKDOWN")),
 		rule.Field(&f.Title, rule.Required, rule.Max(150)),
-		rule.Field(&f.ProposedPrice, rule.Required, rule.Min(0)),
+		rule.Field(&f.ProposedPrice, rule.Required, rule.Min(0), rule.Max(actions.MaxPriceRp)),
 		rule.Field(&f.PairedSKUID, rule.Exists("menu_items", "id")),
 		rule.Field(&f.PromoMessage, rule.Max(500)),
 	)
@@ -51,104 +50,32 @@ func Store(r *web.Request) *web.Response {
 		}).WithStatus(http.StatusUnprocessableEntity)
 	}
 
-	payload := map[string]any{
-		"strategy_type":  input.StrategyType,
-		"title":          input.Title,
-		"proposed_price": input.ProposedPrice,
-	}
-	if input.PairedSKUID != nil {
-		payload["paired_sku_id"] = *input.PairedSKUID
+	option := actions.PlanOption{
+		StrategyType:  input.StrategyType,
+		Title:         input.Title,
+		ProposedPrice: input.ProposedPrice,
+		PairedSKUID:   input.PairedSKUID,
 	}
 	if input.PromoMessage != nil {
-		payload["promo_message"] = *input.PromoMessage
-	}
-	if input.SendPromoWebhook != nil {
-		payload["send_promo_webhook"] = *input.SendPromoWebhook
+		option.PromoMessage = *input.PromoMessage
 	}
 
-	var response *web.Response
-	err = db.Transaction(r, func(ctx context.Context) error {
-		plan, err := model.Query[models.AgentActionPlan]().
-			With("inventory_batch.menu_item").
-			WhereEq("id", routePlan.ID).
-			LockForUpdate().
-			First(ctx)
-		if err != nil {
-			return err
-		}
-
-		if plan.Status != models.PlanStatusPendingApproval {
-			response = web.JSON(map[string]any{
-				"message": fmt.Sprintf("Plan tidak bisa dimodifikasi karena status saat ini adalah %s.", plan.Status),
-			}).WithStatus(http.StatusConflict)
-			return nil
-		}
-
-		guardrailErrs, err := actions.ValidateGuardrails(ctx, plan.InventoryBatch, payload)
-		if err != nil {
-			return err
-		}
-		if len(guardrailErrs) > 0 {
-			response = web.JSON(map[string]any{
-				"message": "Perubahan gagal melewati guardrail backend.",
-				"errors":  guardrailErrs,
-			}).WithStatus(http.StatusUnprocessableEntity)
-			return nil
-		}
-
-		now, _, err := actions.JakartaNow(ctx)
-		if err != nil {
-			return err
-		}
-
-		selectedJSON := db.NewJSON(payload)
-		if err := model.Update(ctx, &plan, db.Values{
-			"status":           models.PlanStatusModified,
-			"selected_payload": payload,
-			"decided_at":       now,
-		}); err != nil {
-			return err
-		}
-		plan.SelectedPayload = &selectedJSON
-
-		beforeState := db.NewJSON(map[string]any{"status": models.PlanStatusPendingApproval})
-		afterState := db.NewJSON(map[string]any{
-			"status":           models.PlanStatusModified,
-			"selected_payload": payload,
-		})
-
-		if err := model.Create(ctx, &models.ExecutionAuditLog{
-			PlanID:      &plan.ID,
-			ActorType:   models.ActorHuman,
-			ActionName:  "modify_and_approve_plan",
-			ToolInput:   &selectedJSON,
-			BeforeState: &beforeState,
-			AfterState:  &afterState,
-		}); err != nil {
-			return err
-		}
-
-		if err := actions.ExecuteApprovedPlan(ctx, &plan); err != nil {
-			return err
-		}
-
-		fresh, err := model.Query[models.AgentActionPlan]().
-			With("active_promotion", "inventory_batch.menu_item").
-			WhereEq("id", plan.ID).
-			First(ctx)
-		if err != nil {
-			return err
-		}
-
-		response = web.JSON(map[string]any{
-			"message": "Plan dimodifikasi, disetujui, dan dieksekusi ke POS.",
-			"data":    fresh,
-		})
-		return nil
-	})
+	plan, err := actions.ModifyPlan(r, routePlan.ID, routePlan.BatchID, option, input.SendPromoWebhook, services.From(r).Weather.Current(r))
+	if conflict, ok := errors.AsType[*actions.PlanConflictError](err); ok {
+		return web.JSON(map[string]any{"message": conflict.Message}).WithStatus(http.StatusConflict)
+	}
+	if guardrail, ok := errors.AsType[*actions.GuardrailError](err); ok {
+		return web.JSON(map[string]any{
+			"message": "Perubahan gagal melewati guardrail backend.",
+			"errors":  guardrail.Messages,
+		}).WithStatus(http.StatusUnprocessableEntity)
+	}
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	return response
+	return web.JSON(map[string]any{
+		"message": "Plan dimodifikasi, disetujui, dan dieksekusi ke POS.",
+		"data":    plan,
+	})
 }

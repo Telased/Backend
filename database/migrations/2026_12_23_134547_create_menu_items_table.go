@@ -11,7 +11,7 @@ func createMenuItemsTable(ctx context.Context) error {
 		table.ID()
 		table.String("sku_code").Length(50).Unique()
 		table.String("name").Length(120)
-		table.Enum("category","pastry", "beverages")
+		table.Enum("category", "pastry", "beverages")
 		table.Decimal("base_price", 12, 2)
 		table.Decimal("active_price", 12, 2)
 		table.Decimal("unit_cogs", 12, 2)
