@@ -13,4 +13,5 @@ var All = []db.Migration{
 	{Name: "2026_12_23_134701_create_active_promotions_table", Run: createActivePromotionsTable},
 	{Name: "2026_12_23_134716_create_pos_transactions_table", Run: createPosTransactionsTable},
 	{Name: "2026_12_23_134734_create_execution_audit_logs_table", Run: createExecutionAuditLogsTable},
+	{Name: "2026_12_25_081918_add_agent_outcomes_to_action_plans", Run: addAgentOutcomesToActionPlans},
 }

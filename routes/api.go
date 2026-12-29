@@ -6,8 +6,12 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
+	"app/handlers/agentruns"
+	"app/handlers/approvalcards"
 	"app/handlers/auditlogs"
+	"app/handlers/democlocks"
 	"app/handlers/demoscenarios"
+	"app/handlers/demoweathers"
 	"app/handlers/expiringbatches"
 	"app/handlers/highmarginpairings"
 	"app/handlers/planapprovals"
@@ -20,6 +24,7 @@ import (
 	"app/handlers/promorollbacks"
 	"app/handlers/salesvelocities"
 	"app/handlers/stagedplans"
+	"app/handlers/weathercontexts"
 )
 
 func API(route *routing.Router, cfg *config.Config) {
@@ -29,8 +34,13 @@ func API(route *routing.Router, cfg *config.Config) {
 		route.Get("/expiring-batches", expiringbatches.Index)
 		route.Get("/sales-velocity", salesvelocities.Index)
 		route.Get("/high-margin-pairings", highmarginpairings.Index)
+		route.Get("/weather-context", weathercontexts.Index)
 		route.Post("/simulate-pricing", pricingsimulations.Store)
 	})
+
+	route.Post("/agent/runs", agentruns.Store)
+
+	route.Get("/approval-cards", approvalcards.Index)
 
 	route.Prefix("/plans").Group(func(route *routing.Router) {
 		route.Get("/", plans.Index)
@@ -49,6 +59,8 @@ func API(route *routing.Router, cfg *config.Config) {
 	route.Prefix("/demo").Group(func(route *routing.Router) {
 		route.Post("/trigger-rollback", promorollbacks.Store)
 		route.Post("/reset-scenario", demoscenarios.Store)
+		route.Put("/weather-mode", demoweathers.Update)
+		route.Put("/clock", democlocks.Update)
 	})
 
 	route.Get("/audit-logs", auditlogs.Index)

@@ -17,6 +17,8 @@ const (
 	PlanStatusRejected        StatusAction = "rejected"
 	PlanStatusExecuted        StatusAction = "executed"
 	PlanStatusRolledBack      StatusAction = "rolled_back"
+	PlanStatusNoAction        StatusAction = "no_action"
+	PlanStatusFailed          StatusAction = "failed"
 )
 
 type AgentActionPlan struct {
