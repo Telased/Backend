@@ -19,6 +19,7 @@ import (
 	"app/handlers/planrejections"
 	"app/handlers/plans"
 	"app/handlers/posmenus"
+	"app/handlers/posorders"
 	"app/handlers/possales"
 	"app/handlers/pricingsimulations"
 	"app/handlers/promorollbacks"
@@ -54,6 +55,9 @@ func API(route *routing.Router, cfg *config.Config) {
 	route.Prefix("/pos").Group(func(route *routing.Router) {
 		route.Get("/menu", posmenus.Index)
 		route.Post("/simulate-sale", possales.Store)
+		route.Post("/checkout", posorders.Store)
+		route.Get("/orders", posorders.Index)
+		route.Get("/orders/{order}", posorders.Show)
 	})
 
 	route.Prefix("/demo").Group(func(route *routing.Router) {
