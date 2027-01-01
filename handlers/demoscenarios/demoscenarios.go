@@ -57,58 +57,97 @@ func Store(r *web.Request) *web.Response {
 			return err
 		}
 
-		croissant, err := model.Query[models.MenuItem]().
-			WhereEq("sku_code", "PST-ALM").
-			First(ctx)
+		demoBatches := []struct {
+			skuCode      string
+			initialQty   int64
+			remainingQty int64
+			bakedHour    int
+			bakedMin     int
+			expiresIn    time.Duration
+			sunnyQty     int64
+			rainyQty     int64
+		}{
+			{"PST-ALM", 24, 14, 7, 0, 6 * time.Hour, 18, 1},
+			{"PST-PAC", 20, 8, 7, 30, 5 * time.Hour, 10, 1},
+			{"PST-CIN", 18, 5, 8, 0, 7 * time.Hour, 8, 0},
+		}
+
+		items, err := model.Query[models.MenuItem]().
+			WhereIn("sku_code", []string{"PST-ALM", "PST-PAC", "PST-CIN"}).
+			Get(ctx)
 		if err != nil {
 			return err
 		}
-
-		if _, err := model.Query[models.InventoryBatch]().
-			WhereEq("sku_id", croissant.ID).
-			WhereEq("status", models.StatusActive).
-			Update(ctx, db.Values{"status": models.StatusExpired}); err != nil {
-			return err
+		itemByCode := make(map[string]models.MenuItem, len(items))
+		for _, item := range items {
+			itemByCode[item.SKUCode] = item
 		}
-
-		bakedAt := time.Date(now.Year(), now.Month(), now.Day(), 7, 0, 0, 0, loc)
-		batch := models.InventoryBatch{
-			SKUID:        croissant.ID,
-			InitialQty:   24,
-			RemainingQty: 14,
-			UnitCogs:     croissant.UnitCOGS,
-			BakedAt:      bakedAt,
-			ExpiresAt:    now.Add(6 * time.Hour),
-			Status:       models.StatusActive,
-		}
-		if err := model.Create(ctx, &batch); err != nil {
+		if _, ok := itemByCode["PST-ALM"]; !ok {
+			_, err := model.Query[models.MenuItem]().WhereEq("sku_code", "PST-ALM").First(ctx)
 			return err
 		}
 
 		startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
-		if _, err := model.Query[models.PosTransaction]().
-			WhereEq("sku_id", croissant.ID).
-			WhereGe("sold_at", startOfDay).
-			Delete(ctx); err != nil {
-			return err
-		}
-
-		// Enough to sell the batch out until about 18:45, when too few hours are left...
-		qty := int64(18)
 		condition := "CLEAR"
 		if input.Preset == "rainy_tuesday" {
-			qty = 1
 			condition = "HEAVY_RAIN"
 		}
 
-		tx := models.PosTransaction{
-			SKUID:            croissant.ID,
-			QTY:              qty,
-			UnitPriceSold:    croissant.BasePrice,
-			WeatherCondition: &condition,
-			SoldAt:           now.Add(-time.Hour),
+		for _, spec := range demoBatches {
+			item, ok := itemByCode[spec.skuCode]
+			if !ok {
+				continue
+			}
+
+			if _, err := model.Query[models.InventoryBatch]().
+				WhereEq("sku_id", item.ID).
+				WhereEq("status", models.StatusActive).
+				Update(ctx, db.Values{"status": models.StatusExpired}); err != nil {
+				return err
+			}
+
+			bakedAt := time.Date(now.Year(), now.Month(), now.Day(), spec.bakedHour, spec.bakedMin, 0, 0, loc)
+			batch := models.InventoryBatch{
+				SKUID:        item.ID,
+				InitialQty:   spec.initialQty,
+				RemainingQty: spec.remainingQty,
+				UnitCogs:     item.UnitCOGS,
+				BakedAt:      bakedAt,
+				ExpiresAt:    now.Add(spec.expiresIn),
+				Status:       models.StatusActive,
+			}
+			if err := model.Create(ctx, &batch); err != nil {
+				return err
+			}
+
+			if _, err := model.Query[models.PosTransaction]().
+				WhereEq("sku_id", item.ID).
+				WhereGe("sold_at", startOfDay).
+				Delete(ctx); err != nil {
+				return err
+			}
+
+			qty := spec.sunnyQty
+			if input.Preset == "rainy_tuesday" {
+				qty = spec.rainyQty
+			}
+			if qty <= 0 {
+				continue
+			}
+
+			tx := models.PosTransaction{
+				SKUID:            item.ID,
+				QTY:              qty,
+				UnitPriceSold:    item.BasePrice,
+				WeatherCondition: &condition,
+				SoldAt:           now.Add(-time.Hour),
+			}
+			if err := model.Create(ctx, &tx); err != nil {
+				return err
+			}
 		}
-		return model.Create(ctx, &tx)
+
+		return nil
 	})
 	if err != nil {
 		return web.Fail(err)
