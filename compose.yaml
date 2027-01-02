@@ -1,3 +1,13 @@
+x-app-common: &app-common
+  image: perishable-margin-protector:latest
+  build:
+    context: .
+    dockerfile: Containerfile
+  env_file:
+    - .env
+  environment:
+    DATABASE_URL: mariadb://user:password@mariadb:3306/gdgocipb
+
 services:
   mariadb:
     image: mariadb:12.3.2
@@ -12,6 +22,56 @@ services:
       - "127.0.0.1:3306:3306"
     volumes:
       - mariadb_data:/var/lib/mysql:Z
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  migrate:
+    <<: *app-common
+    container_name: kab_migrate
+    restart: "no"
+    command: ["migrate", "--no-interaction"]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+  app:
+    <<: *app-common
+    container_name: kab_app
+    restart: unless-stopped
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  queue:
+    <<: *app-common
+    container_name: kab_queue
+    restart: unless-stopped
+    command: ["queue:work"]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  scheduler:
+    <<: *app-common
+    container_name: kab_scheduler
+    restart: unless-stopped
+    command: ["schedule:work"]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   mariadb_data:
