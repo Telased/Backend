@@ -372,14 +372,14 @@ func TestMultipleActivePromosPosSummaryAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stageAndApprove := func(batchID int64, option map[string]any) int64 {
+	stageAndApprove := func(batchID int64, primaryOption map[string]any, fallbackOption map[string]any) int64 {
 		t.Helper()
 		stageResp := client.PostJSON("/api/plans/stage", map[string]any{
 			"batch_id":          batchID,
 			"weather_snapshot":  map[string]any{"condition": "HEAVY_RAIN"},
 			"velocity_snapshot": map[string]any{"ratio": 0.5},
 			"reasoning_summary": "Batch berisiko tidak habis terjual.",
-			"proposed_options":  []map[string]any{option},
+			"proposed_options":  []map[string]any{primaryOption, fallbackOption},
 		}).AssertStatus(http.StatusCreated)
 
 		var staged struct {
@@ -399,22 +399,45 @@ func TestMultipleActivePromosPosSummaryAndRollback(t *testing.T) {
 		return staged.Data.ID
 	}
 
-	plan1ID := stageAndApprove(batch1.ID, map[string]any{
-		"strategy_type":  "MARKDOWN",
-		"title":          "Markdown Almond Croissant",
-		"proposed_price": 24000,
-	})
-	stageAndApprove(batch2.ID, map[string]any{
-		"strategy_type":  "BUNDLE",
-		"title":          "Bundle Pain au Chocolat + Americano",
-		"paired_sku_id":  beverage.ID,
-		"proposed_price": 40000,
-	})
-	stageAndApprove(batch3.ID, map[string]any{
-		"strategy_type":  "MARKDOWN",
-		"title":          "Markdown Cinnamon Roll",
-		"proposed_price": 18000,
-	})
+	plan1ID := stageAndApprove(batch1.ID,
+		map[string]any{
+			"strategy_type":  "MARKDOWN",
+			"title":          "Markdown Almond Croissant",
+			"proposed_price": 24000,
+		},
+		map[string]any{
+			"strategy_type":  "BUNDLE",
+			"title":          "Bundle Almond Croissant + Americano",
+			"paired_sku_id":  beverage.ID,
+			"proposed_price": 45000,
+		},
+	)
+	stageAndApprove(batch2.ID,
+		map[string]any{
+			"strategy_type":  "BUNDLE",
+			"title":          "Bundle Pain au Chocolat + Americano",
+			"paired_sku_id":  beverage.ID,
+			"proposed_price": 40000,
+		},
+		map[string]any{
+			"strategy_type":  "MARKDOWN",
+			"title":          "Markdown Pain au Chocolat",
+			"proposed_price": 20000,
+		},
+	)
+	stageAndApprove(batch3.ID,
+		map[string]any{
+			"strategy_type":  "MARKDOWN",
+			"title":          "Markdown Cinnamon Roll",
+			"proposed_price": 18000,
+		},
+		map[string]any{
+			"strategy_type":  "BUNDLE",
+			"title":          "Bundle Cinnamon Roll + Americano",
+			"paired_sku_id":  beverage.ID,
+			"proposed_price": 40000,
+		},
+	)
 
 	promo1, err := model.Query[models.ActivePromotion]().WhereEq("plan_id", plan1ID).First(ctx)
 	if err != nil {
@@ -484,7 +507,7 @@ func TestLateNightStageRollsRevertAtToNextDay(t *testing.T) {
 	lateNight := time.Date(2026, 12, 30, 22, 30, 0, 0, loc)
 	client.TravelTo(lateNight)
 
-	_, _, batch := seedTestMenuAndBatch(t, client.Context())
+	_, beverage, batch := seedTestMenuAndBatch(t, client.Context())
 
 	stageResp := client.PostJSON("/api/plans/stage", map[string]any{
 		"batch_id":          batch.ID,
@@ -493,6 +516,7 @@ func TestLateNightStageRollsRevertAtToNextDay(t *testing.T) {
 		"reasoning_summary": "Uji demo malam lewat 21:00 WIB.",
 		"proposed_options": []map[string]any{
 			{"strategy_type": "MARKDOWN", "title": "Late Night Sale", "proposed_price": 24000},
+			{"strategy_type": "BUNDLE", "title": "Late Night Bundle", "paired_sku_id": beverage.ID, "proposed_price": 45000},
 		},
 	}).AssertStatus(http.StatusCreated)
 
